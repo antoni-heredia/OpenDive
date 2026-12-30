@@ -1,8 +1,8 @@
 // Pantalla ST7735, 160×128 apaisada. Solo usa Adafruit_GFX, así que en el PC se dibuja en una imagen (ver test/).
 //
 //   y   0..15   Rumbo en grados · cardinal · batería
-//   y  16..77   PROF · tiempo · profundidad en grande
-//   y  78..95   NDL o DECO · temperatura o techo
+//   y  16..77   PROF · gas · tiempo · profundidad en grande
+//   y  78..95   NDL o DECO (en superficie, lo que falta para volar) · temperatura o techo
 //   y  96..127  Barra de brújula, o el aviso si lo hay
 //
 // Cada zona recuerda lo último que pintó y solo se redibuja si cambia.
@@ -16,6 +16,9 @@ struct ScreenData {
   float depth = 0, tempC = 0, ascent = 0;
   bool  sensorLost = false, sim = false;
   long  elapsed_s = 0;
+  int   o2 = 0;                // % del nitrox, 0 = aire
+  float mod = 0, ppO2 = 0, cns = 0;
+  long  fly_s = 0;             // 0 = ya se puede volar, o se está buceando
   DecoResult deco = DECO_CLEAR;
   float safetyLeft_s = 0;
   Alert alert = ALERT_NONE;
@@ -26,11 +29,13 @@ class Screen {
   static const int W = 160, Y_DEPTH = 16, Y_DATA = 78, Y_CPASS = 96, H_CPASS = 32;
   static constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3); }
   static const uint16_t BLACK = 0x0000, WHITE = 0xFFFF, RED = 0xF800, GREEN = 0x07E0, YELLOW = 0xFFE0,
-                        CYAN = 0x07FF, MAGENTA = 0xF81F, DIM = 0x4208, MID = 0xB596, ORANGE = 0xFB00;
+                        CYAN = 0x07FF, MAGENTA = 0xF81F, DIM = 0x4208, MID = 0xB596, ORANGE = 0xFB00,
+                        LIME = 0xC726;
   Adafruit_GFX& g;
-  char head_[12] = "", num_[8] = "", time_[8] = "", left_[10] = "", right_[12] = "", ban_[60] = "";
+  char head_[12] = "", num_[8] = "", time_[8] = "", left_[10] = "", right_[12] = "", ban_[60] = "", gas_[12] = "";
   uint32_t numKey_ = ~0u, leftKey_ = ~0u, simKey_ = ~0u, banKey_ = ~0u;
   int batKey_ = -2, cpass_ = -999;
+  bool flyRow_ = false;
 
   // true si el texto (o la clave de color) ha cambiado
   template <size_t N> static bool changed(char (&old)[N], const char* now) {
@@ -83,6 +88,13 @@ class Screen {
       text(12, 35, 4, col, BLACK, b);
       text(136, 43, 2, col, BLACK, "m");
     }
+    if (d.o2) snprintf(b, sizeof(b), "EAN%d %dm", d.o2, (int)d.mod); else snprintf(b, sizeof(b), "AIRE");
+    if (changed(gas_, b)) {                     // el gas y su profundidad máxima, siempre a la vista
+      g.fillRect(38, Y_DEPTH + 1, 84, 12, BLACK);
+      if (d.o2) g.fillRect(46, Y_DEPTH + 1, 34, 11, LIME);
+      if (d.o2) { char* m = strchr(b, ' '); *m = 0; text(48, Y_DEPTH + 3, 1, BLACK, LIME, b); text(85, Y_DEPTH + 3, 1, LIME, BLACK, m + 1); }
+      else text(68, Y_DEPTH + 3, 1, MID, BLACK, b);
+    }
     long s = d.elapsed_s;
     if (s >= 6000) snprintf(b, sizeof(b), "%3ld m", s / 60); else snprintf(b, sizeof(b), "%02ld:%02ld", s / 60, s % 60);
     if (changed(time_, b)) text(W - 34, Y_DEPTH + 3, 1, WHITE, BLACK, b);
@@ -96,6 +108,20 @@ class Screen {
 
   void data(const ScreenData& d) {
     char b[24]; uint32_t col;
+    const bool fly = d.fly_s > 0 && !d.sensorLost && !d.deco.in_deco;
+    if (fly != flyRow_) { flyRow_ = fly; g.fillRect(0, Y_DATA + 1, W, 17, BLACK); left_[0] = right_[0] = 0; }
+    if (fly) {
+      long m = (d.fly_s + 59) / 60;
+      snprintf(b, sizeof(b), "%2ldh%02ld", m / 60, m % 60);
+      if (changed(left_, b)) {
+        leftKey_ = ~0u;
+        text(4, Y_DATA + 1, 1, MID, BLACK, "VOLAR"); text(4, Y_DATA + 10, 1, MID, BLACK, "EN");
+        text(40, Y_DATA + 2, 2, CYAN, BLACK, b);
+      }
+      snprintf(b, sizeof(b), "%.1f\xF7" "C", d.tempC);
+      if (changed(right_, b)) { g.fillRect(104, Y_DATA + 1, W - 104, 17, BLACK); text(W - 4 - (int)strlen(b) * 6, Y_DATA + 6, 1, ORANGE, BLACK, b); }
+      return;
+    }
     if (d.sensorLost)        { snprintf(b, sizeof(b), "NDL --"); col = RED; }
     else if (d.deco.in_deco) { snprintf(b, sizeof(b), "DECO"); col = RED; }
     else {
@@ -146,6 +172,9 @@ class Screen {
       case ALERT_LEAK:    snprintf(a, sizeof(a), "SUBE CON CALMA"); snprintf(b, sizeof(b), "AGUA DENTRO"); break;
       case ALERT_CEILING: snprintf(a, sizeof(a), "DESCOMPRESION"); snprintf(b, sizeof(b), "BAJA A %.0f m", d.deco.stop_m); break;
       case ALERT_FAST:    snprintf(a, sizeof(a), "SUBES A %.0f m/min", d.ascent); snprintf(b, sizeof(b), "FRENA"); break;
+      case ALERT_O2_HIGH: snprintf(a, sizeof(a), "OXIGENO A %.2f bar", d.ppO2); snprintf(b, sizeof(b), "SUBE A %d m", (int)d.mod); break;
+      case ALERT_O2:      snprintf(a, sizeof(a), "OXIGENO A %.2f bar", d.ppO2); snprintf(b, sizeof(b), "MAXIMO %d m", (int)d.mod); c = YELLOW; break;
+      case ALERT_CNS:     snprintf(a, sizeof(a), "OXIGENO ACUMULADO"); snprintf(b, sizeof(b), "%.0f %%", d.cns); c = d.cns >= 100 ? RED : YELLOW; break;
       case ALERT_FASTISH: snprintf(a, sizeof(a), "SUBES A %.0f m/min", d.ascent); snprintf(b, sizeof(b), "MAS DESPACIO"); c = YELLOW; break;
       case ALERT_DECO:    snprintf(a, sizeof(a), "PARADA  salida en %d min", d.deco.tts_min);
                           snprintf(b, sizeof(b), "%.0f m  %d min", d.deco.stop_m, d.deco.stop_min); break;

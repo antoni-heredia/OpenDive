@@ -28,7 +28,7 @@ pio run -e i2c_scan-s3-wire1 -t upload   # I2C scanner, pressure bus
 | `src/ms5837.h` | Pressure sensor: checked maths (pure) and the Wire1 driver (Arduino) |
 | `src/divelog.h` | Log format, statistics, JSON and UDDF (pure) and the SD part (Arduino) |
 | `src/screen.h` | Drawing, only on top of `Adafruit_GFX` |
-| `src/web.h` | Portal page, vanilla JS, no CDN |
+| `src/web.h` | Portal page, vanilla JS, no CDN. Looks like openHealth: ink interface, one colour per measure (`--d-…`), dark and light |
 | `src/main.cpp` | Pins, tasks, HTTP handlers, WiFi, NVS |
 
 `src/main.xxcpp` is the first prototype, kept for reference and not compiled. `src/i2c_scan.cpp` is the I2C scanner.
@@ -67,11 +67,15 @@ Shared data goes through `g_shared` under `g_mutex`; `loop()` works on a `snapsh
 
 ## Behaviour constants (`src/dive.h`, `src/deco.h`)
 
-Dive starts at 1 m and ends after 3 min above 0.7 m; under 1 min is discarded. Ascent alerts at 9 and 12 m/min over 8 s. Safety stop: 3 min between 3 and 6 m after reaching 10 m. Gradient factor 0.85 (single), stops every 3 m, plan at 9 m/min. Air only.
+Dive starts at 1 m and ends after 3 min above 0.7 m; under 1 min is discarded. Ascent alerts at 9 and 12 m/min over 8 s. Safety stop: 3 min between 3 and 6 m after reaching 10 m. Gradient factor 0.85 (single), stops every 3 m, plan at 9 m/min.
 
-## Gas mixes
+## Gas, oxygen and flying
 
-`Gas{fO2}` already goes through the engine and is tested for nitrox, but the firmware always passes `GAS_AIR`. Before offering nitrox: setting per dive with confirmation, mix on screen, ppO2/MOD alert, oxygen exposure (CNS), mix in the log and UDDF. Trimix also needs 16 helium compartments. Switching gas underwater needs an input the device does not have.
+- Air or one nitrox mix (22–40 %), chosen in the portal for the next dive (`DiveCore::setGas`). **It goes back to air** at power-on and 30 min after a dive that used it, because a mix left over from another bottle would make the no-stop limit too long. A reset underwater keeps it.
+- The mix is only breathed underwater: at the surface tissues always off-gas on air.
+- Alerts above ppO2 1.4 bar (the maximum depth shown for the mix) and 1.6 bar (urgent). `OxygenClock` is the NOAA CNS table; above 1.6 bar it is extrapolated.
+- `NoFly` follows DAN: 12 h after a single dive, 18 h after several (within 48 h), 24 h after any decompression. Time spent switched off is credited only if there has been no dive since power-on.
+- Not possible yet: switching gas underwater (no input) and trimix (needs 16 helium compartments).
 
 ## Dive log
 
@@ -89,6 +93,8 @@ Open WiFi `Brujula-Calib`, http://192.168.4.1. Off during a dive, back when it e
 | `GET /data?id=N` | Raw CSV |
 | `POST /api/meta?id=N&location=&starttime=` | Place and local start time |
 | `POST /api/hora?utc=&tz=` | Clock, seconds UTC and minutes of offset |
-| `POST /api/nitrogeno` | Forget residual nitrogen |
+| `POST /api/gas?o2=` | Mix for the next dive: 0 (air) or 22–40. Refused while diving |
+| `POST /api/nitrogeno` | Forget residual nitrogen, oxygen and the wait to fly |
 | `POST /clearlog` | Delete all dives |
-| `/start` `/stop` `/reset` `/status` | Compass calibration and device status |
+| `/start` `/stop[?cancel=1]` `/reset` | Compass calibration |
+| `GET /status` | Device status: sensors, gas, tissues (% of the limit), oxygen, seconds until flying |

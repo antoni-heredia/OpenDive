@@ -69,7 +69,10 @@ struct Shared {
   float       pAmb = 1.013f, pSurf = 1.013f, depth = 0, tempC = 0, ascent = 0;
   DecoResult  deco = DECO_CLEAR;
   float       pN2[DECO_N];
-  bool        residual = false, sensorLost = false;
+  bool        residual = false, sensorLost = false, hadDeco = false;
+  Gas         gas = GAS_AIR;
+  float       ppO2 = 0, cns = 0;
+  NoFly       fly;
   DiveSession session;
   SafetyStop  safety;
   uint32_t    beat = 0;                 // millis() de la última vuelta
@@ -81,7 +84,8 @@ static float g_creditGap_s = -1.0f;
 static bool  g_clearN2     = false;
 
 static DiveCore core;                             // solo lo toca depthTask una vez arrancada
-static float    s_bootN2[DECO_N];                 // tejidos con los que se arrancó
+static float    s_bootN2[DECO_N];                 // tejidos y oxígeno con los que se arrancó
+static float    s_bootCns = 0;
 
 static bool       s_sim        = false;           // sin sensor: inmersión simulada para pruebas
 static bool       s_gapUnknown = false;           // hay nitrógeno guardado y no se sabe cuánto hace
@@ -129,6 +133,9 @@ static void writeState(const SavedState& st) {
   prefs.putBytes("estado", &st, sizeof(st));
   prefs.end();
 }
+// ¿Hay algo de la última inmersión pendiente de descontar el tiempo apagado?
+static bool gapMatters(const Shared& s) { return s_gapUnknown && (s.residual || s.fly.left_s > 0); }
+
 static void saveState(const Shared& s) {
   if (s_sim) return;                              // lo simulado nunca se guarda
   // Sin hora y sin haber buceado, lo guardado antes es más exacto: conserva cuándo se guardó
@@ -139,6 +146,8 @@ static void saveState(const Shared& s) {
   st.pSurf = s.pSurf; st.pAmb = s.pAmb; st.utc = utcNow();
   st.inDive = s.session.active; st.dive_s = (uint32_t)s.session.time_s;
   st.maxDepth = s.session.maxDepth; st.diveId = s_diveId;
+  st.o2 = DiveCore::gasPercent(s.gas); st.hadDeco = s.hadDeco; st.cns = s.cns;
+  st.fly_s = s.fly.left_s; st.since_s = s.fly.since_s; st.flyWhy = s.fly.why;
   writeState(st);
 }
 
@@ -211,6 +220,9 @@ static void publish(float pAmb, float tempC, bool lost) {      // con g_mutex co
   g_shared.session = core.session; g_shared.safety = core.safety;
   memcpy(g_shared.pN2, core.engine.pN2, sizeof(core.engine.pN2));
   g_shared.residual = core.engine.residual(core.surface.bar);
+  g_shared.gas = core.gas;         g_shared.ppO2 = core.ppO2;
+  g_shared.cns = core.oxygen.pct;  g_shared.fly = core.fly;
+  g_shared.hadDeco = core.hadDeco;
   g_shared.beat = millis();
 }
 
@@ -240,9 +252,14 @@ void depthTask(void* /*param*/) {
     xSemaphoreTake(g_mutex, portMAX_DELAY);
     if (g_creditGap_s >= 0.0f) {
       core.engine.creditGap(s_bootN2, g_creditGap_s, (float)upSeconds(), core.surface.bar);
+      core.oxygen.creditGap(s_bootCns, g_creditGap_s, (float)upSeconds());
+      core.fly.creditGap(g_creditGap_s);
       g_creditGap_s = -1.0f;
     }
-    if (g_clearN2) { core.engine.init(core.surface.bar); g_clearN2 = false; }
+    if (g_clearN2) {
+      core.engine.init(core.surface.bar); core.oxygen.pct = 0; core.fly.reset();
+      g_clearN2 = false;
+    }
     core.feed(pAmb, dt, lost);
     publish(pAmb, tempC, lost);
     xSemaphoreGive(g_mutex);
@@ -427,7 +444,7 @@ void handleUddf(void) {
   else      snprintf(name, sizeof(name), "attachment; filename=\"buceos.uddf\"");
   server.sendHeader("Content-Disposition", name);
   WebSink o("application/octet-stream");
-  uddfOpen(o);
+  uint64_t gases = 0;
   auto each = [&](void (*fn)(Sink&, const DiveMeta&)) {
     for (int i = 0; i < diveLog.count(); i++) {
       if (only && diveLog.id(i) != only) continue;
@@ -435,6 +452,9 @@ void handleUddf(void) {
       if (only || (!m.sim && m.start[0])) fn(o, m);   // sin fecha no las admite ningún programa
     }
   };
+  for (int i = 0; i < diveLog.count(); i++)
+    if (!only || only == diveLog.id(i)) gases |= 1ULL << diveLog.readMeta(diveLog.id(i)).o2;
+  uddfOpen(o, gases);
   bool sites = false;
   for (int i = 0; i < diveLog.count() && !sites; i++) sites = (!only || only == diveLog.id(i)) && diveLog.readMeta(diveLog.id(i)).site[0];
   if (sites) { o.str("<divesite>\n"); each(uddfSite); o.str("</divesite>\n"); }
@@ -444,7 +464,7 @@ void handleUddf(void) {
     if (!st.rows) return;
     uddfDiveOpen(s, m);
     bool first = true;
-    diveLog.rows(m.id, [&](LogRow& r) { if (r.t > st.end_t) return false; uddfSample(s, r, first); first = false; return true; });
+    diveLog.rows(m.id, [&](LogRow& r) { if (r.t > st.end_t) return false; uddfSample(s, m, r, first); first = false; return true; });
     uddfDiveClose(s, st);
   });
   o.str("</profiledata>\n</uddf>\n"); o.end();
@@ -473,6 +493,17 @@ void handleClock(void) {
   sendOk(true);
 }
 
+// Gas de la próxima inmersión: o2 = 0 (aire) o de 22 a 40
+void handleGas(void) {
+  const String a = server.arg("o2");
+  int pct = a.length() ? a.toInt() : -1;
+  xSemaphoreTake(g_mutex, portMAX_DELAY);
+  bool ok = !s_open && core.setGas(pct);
+  g_shared.gas = core.gas;
+  xSemaphoreGive(g_mutex);
+  sendOk(ok);
+}
+
 // "Hace más de 48 h que no buceo": empezar de cero
 void handleClearN2(void) {
   if (s_open) { sendOk(false); return; }
@@ -494,7 +525,7 @@ void handleStart(void) {
 
 void handleStop(void) {
   calState.collecting = false;
-  if (calState.samples > 50) {            // sólo si se recogieron datos suficientes
+  if (calState.samples > 50 && !server.hasArg("cancel")) {   // solo con datos suficientes y sin cancelar
     float cx = (calState.maxX - calState.minX) / 2.0f;
     float cy = (calState.maxY - calState.minY) / 2.0f;
     float cz = (calState.maxZ - calState.minZ) / 2.0f;
@@ -518,7 +549,9 @@ void handleReset(void) {
 
 void handleStatus(void) {
   Shared s = snapshot();
-  char buf[768];
+  char buf[1024], tis[DECO_N * 5]; int n = 0;
+  DecoEngine e; memcpy(e.pN2, s.pN2, sizeof(e.pN2));
+  for (int i = 0; i < DECO_N; i++) n += snprintf(tis + n, sizeof(tis) - n, i ? ",%.0f" : "%.0f", fminf(e.loading(i, s.pSurf), 999.0f));
   snprintf(buf, sizeof(buf),
     "{\"state\":\"%s\",\"samples\":%ld,"
     "\"min\":[%.1f,%.1f,%.1f],\"max\":[%.1f,%.1f,%.1f],"
@@ -526,7 +559,8 @@ void handleStatus(void) {
     "\"heading\":%.1f,"
     "\"depth\":%.1f,\"ndl\":%.0f,\"ceiling\":%.1f,\"in_deco\":%s,"
     "\"temp\":%.1f,\"surface\":%.3f,\"sensor\":%s,\"sim\":%s,\"sd\":%s,\"battery\":%d,\"leak\":%s,"
-    "\"clock\":%s,\"residual\":%s,\"gapUnknown\":%s}",
+    "\"clock\":%s,\"residual\":%s,\"gapUnknown\":%s,"
+    "\"diving\":%s,\"o2\":%d,\"mod\":%.1f,\"ppO2\":%.2f,\"cns\":%.0f,\"fly\":%.0f,\"flyWhy\":%d,\"tissues\":[%s]}",
     calState.collecting ? "calibrating" : "idle", calState.samples,
     calState.minX, calState.minY, calState.minZ,
     calState.maxX, calState.maxY, calState.maxZ,
@@ -534,7 +568,9 @@ void handleStatus(void) {
     s.depth, s.deco.ndl_min, s.deco.ceiling_m, s.deco.in_deco ? "true" : "false",
     s.tempC, s.pSurf, s_sim || s.sensorLost ? "false" : "true", s_sim ? "true" : "false",
     diveLog.ok ? "true" : "false", s_batteryPct, s_leak ? "true" : "false",
-    s_utcAtBoot ? "true" : "false", s.residual ? "true" : "false", s_gapUnknown && s.residual ? "true" : "false");
+    s_utcAtBoot ? "true" : "false", s.residual ? "true" : "false", gapMatters(s) ? "true" : "false",
+    s.session.active ? "true" : "false", DiveCore::gasPercent(s.gas), s.gas.mod(PPO2_MAX, s.pSurf), s.ppO2, s.cns,
+    s.fly.left_s, s.fly.why, tis);
   server.send(200, "application/json", buf);
 }
 
@@ -550,6 +586,7 @@ static void setupRoutes(void) {
   server.on("/api/uddf",      handleUddf);
   server.on("/api/meta",      HTTP_POST, handleMeta);
   server.on("/api/hora",      HTTP_POST, handleClock);
+  server.on("/api/gas",       HTTP_POST, handleGas);
   server.on("/api/nitrogeno", HTTP_POST, handleClearN2);
   server.on("/clearlog",      HTTP_POST, handleClearLog);
 
@@ -687,7 +724,7 @@ static void openDive(const Shared& s) {
   s_open = true; s_dived = true;
   if (!s_diveId && diveLog.ok) {
     DiveMeta m;
-    m.sim = s_sim; m.boot = s_bootId; m.bootSec = (int32_t)(upSeconds() - (int64_t)s.session.time_s);
+    m.sim = s_sim; m.o2 = DiveCore::gasPercent(s.gas); m.boot = s_bootId; m.bootSec = (int32_t)(upSeconds() - (int64_t)s.session.time_s);
     if (s_utcAtBoot) m.setStartUtc(s_utcAtBoot + m.bootSec, s_tzMin);
     s_diveId = diveLog.create(m);
     if (!s_firstId) s_firstId = s_diveId;
@@ -701,6 +738,7 @@ static void closeDive(const Shared& s) {
     if (s.session.worthKeeping()) {
       DiveMeta m = diveLog.readMeta(s_diveId);
       m.safety = s.safety.armed() ? s.safety.done() : -1;
+      m.cns = (int16_t)(s.cns + 0.5f);
       diveLog.writeMeta(m);
     } else diveLog.remove(s_diveId);
   }
@@ -744,15 +782,23 @@ void setup(void) {
 
   // Nitrógeno: el guardado, sin descontar nada hasta saber la hora (se queda en el lado seguro)
   core.engine.init(core.surface.bar);
-  if (s_haveBoot && !s_sim) memcpy(core.engine.pN2, s_boot.pN2, sizeof(core.engine.pN2));
+  if (s_haveBoot && !s_sim) {
+    memcpy(core.engine.pN2, s_boot.pN2, sizeof(core.engine.pN2));
+    core.oxygen.pct = s_boot.cns;
+    core.fly.left_s = s_boot.fly_s; core.fly.since_s = s_boot.since_s; core.fly.why = s_boot.flyWhy;
+    s_gapUnknown = true;
+  }
   memcpy(s_bootN2, core.engine.pN2, sizeof(s_bootN2));
-  s_gapUnknown = s_haveBoot && !s_sim && core.engine.residual(core.surface.bar);
+  s_bootCns = core.oxygen.pct;
 
   setupBoardV3();
   if (!diveLog.begin(SD_CS)) Serial.println("SD: no detectada");
 
-  if (submerged) {                                      // seguir la misma inmersión
+  if (submerged) {                                      // seguir la misma inmersión, con el mismo gas
+    core.setGas(s_boot.o2);
     core.resume(pAmb, s_boot.dive_s, s_boot.maxDepth, 45.0f);
+    core.hadDeco = s_boot.hadDeco;
+    s_gapUnknown = false;                               // el apagón ha sido bajo el agua: no hay superficie que descontar
     s_open = s_dived = true;
     if (diveLog.has(s_boot.diveId)) s_diveId = s_boot.diveId;
   } else if (wasDiving) { s_boot.inDive = 0; writeState(s_boot); }
@@ -785,20 +831,24 @@ void loop(void) {
   static bool pending = true;
   if (millis() - savedMs > (s_open ? 30000UL : 300000UL)) {
     savedMs = millis();
-    if (s_open || s.residual || pending) { saveState(s); pending = s_open || s.residual; }
+    bool keep = s_open || s.residual || s.fly.left_s > 0 || s.cns >= 1.0f;
+    if (keep || pending) { saveState(s); pending = keep; }
   }
 
   const bool blink = (millis() / 500UL) & 1;
   AlertInput in;
   in.sensorLost = s.sensorLost; in.leak = s_leak; in.diving = s.session.active;
-  in.depth = s.depth; in.ascent = s.ascent; in.deco = s.deco;
+  in.depth = s.depth; in.ascent = s.ascent; in.ppO2 = s.ppO2; in.deco = s.deco;
+  in.cnsHigh = s.cns >= CNS_WARN && (millis() / 1000UL) % 30 < 5;                            // 5 s cada medio minuto
   in.safetyVisible = s.safety.visible(s.depth);
   in.batteryLow = s_batteryPct >= 0 && s_batteryPct <= 15 && (millis() / 1000UL) % 60 < 5;   // 5 s cada minuto
-  in.gapUnknown = s_gapUnknown && s.residual;
+  in.gapUnknown = gapMatters(s);
 
   ScreenData d;
   d.heading = heading; d.battery = s_batteryPct; d.depth = s.depth; d.tempC = s.tempC; d.ascent = s.ascent;
   d.sensorLost = s.sensorLost; d.sim = s_sim; d.elapsed_s = (long)s.session.shown(); d.deco = s.deco;
+  d.o2 = DiveCore::gasPercent(s.gas); d.mod = s.gas.mod(PPO2_MAX, s.pSurf); d.ppO2 = s.ppO2; d.cns = s.cns;
+  d.fly_s = s.session.active ? 0 : (long)s.fly.left_s;
   d.safetyLeft_s = s.safety.left(); d.alert = chooseAlert(in); d.blink = blink;
   screen.draw(d);
   updateLeds(s.depth, alertIsUrgent(d.alert), blink);

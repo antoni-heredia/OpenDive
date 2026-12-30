@@ -114,6 +114,73 @@ void test_altitud() {
 void test_nitrox_alarga_el_limite() {
   DecoEngine e; e.init(SEA); Gas ean32 = {0.32f};
   TEST_ASSERT_TRUE(e.ndl(at(25), SEA, ean32) > e.ndl(at(25), SEA, GAS_AIR) * 1.4f);
+  for (float d : {18.0f, 24.0f, 30.0f}) {     // profundidad equivalente en aire: el mismo nitrógeno, el mismo límite
+    float pEq = (at(d) - DECO_PH2O) * 0.68f / GAS_AIR.fN2() + DECO_PH2O;
+    TEST_ASSERT_FLOAT_WITHIN(0.1f, e.ndl(pEq, SEA, GAS_AIR), e.ndl(at(d), SEA, ean32));
+  }
+}
+
+void test_profundidad_maxima_del_gas() {
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 33.4f, Gas{0.32f}.mod(PPO2_MAX, SEA));   // tablas: 33 m
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 28.6f, Gas{0.36f}.mod(PPO2_MAX, SEA));   // 28 m
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 24.7f, Gas{0.40f}.mod(PPO2_MAX, SEA));   // 24 m
+  TEST_ASSERT_FLOAT_WITHIN(0.002f, 1.4f, Gas{0.32f}.ppO2(at(Gas{0.32f}.mod(PPO2_MAX, SEA))));
+}
+
+static void dive(DiveCore& c, float m, int minutes) {
+  for (int i = 0; i < minutes * 60; i++) c.feed(at(m), 1, false);
+}
+
+void test_nitrox_solo_bajo_el_agua() {
+  DiveCore n, a; n.engine.init(SEA); a.engine.init(SEA);
+  TEST_ASSERT_FALSE(n.setGas(21)); TEST_ASSERT_FALSE(n.setGas(41)); TEST_ASSERT_FALSE(n.setGas(-1));
+  TEST_ASSERT_TRUE(n.setGas(32)); TEST_ASSERT_EQUAL(32, DiveCore::gasPercent(n.gas));
+  dive(n, 0, 600);                                             // esperar en el barco con el nitrox puesto
+  for (int i = 0; i < DECO_N; i++) TEST_ASSERT_FLOAT_WITHIN(0.001f, a.engine.pN2[i], n.engine.pN2[i]);
+  dive(n, 25, 20); dive(a, 25, 20);
+  TEST_ASSERT_TRUE(n.deco.ndl_min > a.deco.ndl_min + 10);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 1.128f, n.ppO2);
+  TEST_ASSERT_FALSE(n.setGas(0)); TEST_ASSERT_EQUAL(32, DiveCore::gasPercent(n.gas));   // buceando no se cambia
+  dive(n, 0, 20); TEST_ASSERT_EQUAL(32, DiveCore::gasPercent(n.gas));                   // salir un rato no lo pierde
+  dive(n, 0, 12); TEST_ASSERT_EQUAL(0, DiveCore::gasPercent(n.gas));                    // pero para la siguiente, aire
+  TEST_ASSERT_TRUE(n.setGas(36)); dive(n, 0, 60); TEST_ASSERT_EQUAL(36, DiveCore::gasPercent(n.gas));   // recién elegido, se queda
+}
+
+void test_reloj_de_oxigeno() {
+  OxygenClock o;
+  for (int i = 0; i < 45 * 60; i++) o.update(1.6f, 1, false);  TEST_ASSERT_FLOAT_WITHIN(0.3f, 100, o.pct);
+  for (int i = 0; i < 90 * 60; i++) o.update(0.21f, 1, true);  TEST_ASSERT_FLOAT_WITHIN(0.3f, 50, o.pct);
+  OxygenClock b; for (int i = 0; i < 75 * 60; i++) b.update(1.4f, 1, false); TEST_ASSERT_FLOAT_WITHIN(0.2f, 50, b.pct);
+  // descontar tres horas apagado, sabiéndolo una hora después de encender = haberlas contado
+  OxygenClock x, y; x.pct = y.pct = 60;
+  y.update(0.21f, 3 * 3600, true); y.update(0.21f, 3600, true);
+  x.update(0.21f, 3600, true); x.creditGap(60, 3 * 3600, 3600); TEST_ASSERT_FLOAT_WITHIN(0.01f, y.pct, x.pct);
+  for (float p = 0.5f; p < 2.1f; p += 0.05f) TEST_ASSERT_TRUE(OxygenClock::limitMin(p) >= OxygenClock::limitMin(p + 0.05f));
+}
+
+void test_tiempo_para_volar() {
+  DiveCore c; c.engine.init(SEA); const double H = 3600;
+  dive(c, 0, 5); TEST_ASSERT_TRUE(c.fly.left_s == 0);
+  dive(c, 15, 30); dive(c, 0, 4);                              // una suelta: 12 h desde que se sale
+  TEST_ASSERT_EQUAL(NoFly::SINGLE, c.fly.why); TEST_ASSERT_FLOAT_WITHIN(3, 12 * H - 240, c.fly.left_s);
+  dive(c, 0, 120); dive(c, 12, 30); dive(c, 0, 4);             // otra el mismo día: 18 h
+  TEST_ASSERT_EQUAL(NoFly::REPEATED, c.fly.why); TEST_ASSERT_FLOAT_WITHIN(3, 18 * H - 240, c.fly.left_s);
+  dive(c, 30, 40); dive(c, 5, 40); dive(c, 0, 4);              // con descompresión: 24 h
+  TEST_ASSERT_EQUAL(NoFly::DECO, c.fly.why); TEST_ASSERT_FLOAT_WITHIN(3, 24 * H - 240, c.fly.left_s);
+  dive(c, 0, 2 * 60); dive(c, 6, 10); dive(c, 0, 4);           // una corta después no la acorta
+  TEST_ASSERT_EQUAL(NoFly::DECO, c.fly.why); TEST_ASSERT_FLOAT_WITHIN(5, 24 * H - 240 - 7200 - 840, c.fly.left_s);
+  dive(c, 0, 24 * 60); TEST_ASSERT_TRUE(c.fly.left_s == 0); TEST_ASSERT_EQUAL(NoFly::NONE, c.fly.why);
+
+  NoFly f; f.dived(false, 0); f.pass(47 * H); f.dived(false, 0); TEST_ASSERT_EQUAL(NoFly::REPEATED, f.why);
+  NoFly g; g.dived(false, 0); g.pass(49 * H); g.dived(false, 0); TEST_ASSERT_EQUAL(NoFly::SINGLE, g.why);
+}
+
+void test_volar_con_el_aparato_apagado() {
+  NoFly a; a.left_s = 18 * 3600; a.since_s = 0; a.why = NoFly::REPEATED;        // lo guardado al apagar
+  a.pass(600); a.creditGap(10 * 3600); TEST_ASSERT_FLOAT_WITHIN(1, 8 * 3600 - 600, a.left_s);
+  // se bucea antes de saber la hora: lo que estuvo apagado no puede acortar la espera de esta inmersión
+  NoFly b; b.left_s = 100; b.since_s = 0; b.why = NoFly::SINGLE;
+  b.pass(3600); b.dived(false, 180); double w = b.left_s; b.creditGap(72 * 3600.0); TEST_ASSERT_TRUE(b.left_s == w);
 }
 
 void test_presion_de_superficie() {
@@ -174,6 +241,9 @@ void test_prioridad_de_avisos() {
   in.safetyVisible = true; TEST_ASSERT_EQUAL(ALERT_SAFETY, chooseAlert(in));
   in.deco.in_deco = true; in.deco.ceiling_m = 2.4f; in.deco.stop_m = 3; TEST_ASSERT_EQUAL(ALERT_DECO, chooseAlert(in));
   in.ascent = 10; TEST_ASSERT_EQUAL(ALERT_FASTISH, chooseAlert(in));
+  in.ascent = 0; in.cnsHigh = true; TEST_ASSERT_EQUAL(ALERT_CNS, chooseAlert(in));
+  in.ppO2 = 1.45f; TEST_ASSERT_EQUAL(ALERT_O2, chooseAlert(in)); TEST_ASSERT_FALSE(alertIsUrgent(ALERT_O2));
+  in.ppO2 = 1.62f; TEST_ASSERT_EQUAL(ALERT_O2_HIGH, chooseAlert(in)); TEST_ASSERT_TRUE(alertIsUrgent(ALERT_O2_HIGH));
   in.ascent = 15; TEST_ASSERT_EQUAL(ALERT_FAST, chooseAlert(in));
   in.depth = 2; TEST_ASSERT_EQUAL(ALERT_CEILING, chooseAlert(in));
   in.sensorLost = true; TEST_ASSERT_EQUAL(ALERT_SENSOR, chooseAlert(in));
@@ -188,20 +258,25 @@ void test_sensor_perdido_sigue_contando() {
 
 void test_seguir_tras_un_apagon() {
   DiveCore a, b; a.engine.init(SEA); b.engine.init(SEA);
+  a.setGas(32); b.setGas(32);
   for (int i = 0; i < 1200; i++) a.feed(at(22), 1, false);
+  b.oxygen.pct = a.oxygen.pct;
   memcpy(b.engine.pN2, a.engine.pN2, sizeof(a.engine.pN2));
   b.resume(at(22), a.session.time_s, a.session.maxDepth, 45);
   TEST_ASSERT_TRUE(b.session.active && b.safety.armed());
-  TEST_ASSERT_TRUE(b.deco.ndl_min < 10);                  // desde el primer instante
+  TEST_ASSERT_FLOAT_WITHIN(1.5f, a.deco.ndl_min, b.deco.ndl_min);   // desde el primer instante
   b.feed(at(22), 1, false);
   for (int i = 0; i < 46; i++) a.feed(at(22), 1, false);  // el mismo buceo, sin apagón
   TEST_ASSERT_FLOAT_WITHIN(1.0f, a.session.time_s, b.session.time_s);
   for (int i = 0; i < DECO_N; i++) TEST_ASSERT_FLOAT_WITHIN(0.0005f, a.engine.pN2[i], b.engine.pN2[i]);
+  TEST_ASSERT_FLOAT_WITHIN(0.02f, a.oxygen.pct, b.oxygen.pct);
 }
 
 void test_estado_guardado() {
   SavedState s; TEST_ASSERT_FALSE(s.valid());
   s.magic = SavedState::MAGIC; for (float& p : s.pN2) p = 0.75f; TEST_ASSERT_TRUE(s.valid());
+  s.o2 = 32; TEST_ASSERT_TRUE(s.valid()); s.o2 = 60; TEST_ASSERT_FALSE(s.valid()); s.o2 = 0;
+  s.fly_s = NAN; TEST_ASSERT_FALSE(s.valid()); s.fly_s = 0;
   s.pN2[4] = NAN; TEST_ASSERT_FALSE(s.valid());
 }
 
@@ -239,20 +314,24 @@ void test_registro() {
 
 void test_ficha_y_exportacion() {
   DiveMeta m; m.id = 12;
-  m.setSite("La \"Herradura\" & <cueva>\n"); m.setStart("2026-12-30T10:05"); m.safety = 1;
+  m.setSite("La \"Herradura\" & <cueva>\n"); m.setStart("2026-12-30T10:05"); m.safety = 1; m.o2 = 32; m.cns = 14;
   char b[224]; m.print(b, sizeof(b));
   DiveMeta c; c.id = 12; char* p = strtok(b, "\n"); while (p) { c.readLine(p); p = strtok(nullptr, "\n"); }
   TEST_ASSERT_EQUAL_STRING(m.site, c.site); TEST_ASSERT_EQUAL_STRING(m.start, c.start); TEST_ASSERT_EQUAL(1, c.safety);
+  TEST_ASSERT_EQUAL(32, c.o2); TEST_ASSERT_EQUAL(14, c.cns);
   c.setStart("ayer"); TEST_ASSERT_EQUAL_STRING("", c.start);
   std::string lng(62, 'a'); lng += "ñoño"; c.setSite(lng.c_str()); TEST_ASSERT_EQUAL(62, strlen(c.site));
   c.setStartUtc(1798624800, 60); TEST_ASSERT_EQUAL_STRING("2026-12-30T11:00", c.start);
 
-  DiveStats s; LogRow r; Str j, u; uddfOpen(u); uddfSite(u, m); uddfDiveOpen(u, m);
-  for (int i = 0; i < 5; i++) { r.t = i * 5; r.depth = 3 + i; r.temp = 16; s.add(r); uddfSample(u, r, i == 0); }
+  DiveStats s; LogRow r; Str j, u; uddfOpen(u, 1ULL << 32); uddfSite(u, m); uddfDiveOpen(u, m);
+  for (int i = 0; i < 5; i++) { r.t = i * 5; r.depth = 3 + i; r.temp = 16; s.add(r); uddfSample(u, m, r, i == 0); }
   uddfDiveClose(u, s); jsonDive(j, m, s);
   TEST_ASSERT_TRUE(j.s.find("La \\\"Herradura\\\" & <cueva>\"") != std::string::npos);
   TEST_ASSERT_TRUE(u.s.find("La &quot;Herradura&quot; &amp; &lt;cueva&gt;") != std::string::npos);
   TEST_ASSERT_TRUE(u.s.find("<datetime>2026-12-30T10:05:00</datetime>") != std::string::npos);
+  TEST_ASSERT_TRUE(u.s.find("<mix id=\"gas-32\"><name>EAN32</name><o2>0.32</o2><n2>0.68</n2>") != std::string::npos);
+  TEST_ASSERT_TRUE(u.s.find("<divetime>0</divetime><switchmix ref=\"gas-32\"/>") != std::string::npos);
+  TEST_ASSERT_TRUE(j.s.find("\"o2\":32,\"cns\":14") != std::string::npos);
 }
 
 int main() {
@@ -266,6 +345,11 @@ int main() {
   RUN_TEST(test_descontar_superficie_mas_tarde);
   RUN_TEST(test_altitud);
   RUN_TEST(test_nitrox_alarga_el_limite);
+  RUN_TEST(test_profundidad_maxima_del_gas);
+  RUN_TEST(test_nitrox_solo_bajo_el_agua);
+  RUN_TEST(test_reloj_de_oxigeno);
+  RUN_TEST(test_tiempo_para_volar);
+  RUN_TEST(test_volar_con_el_aparato_apagado);
   RUN_TEST(test_presion_de_superficie);
   RUN_TEST(test_velocidad_de_subida);
   RUN_TEST(test_parada_de_seguridad);

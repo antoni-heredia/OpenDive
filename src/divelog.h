@@ -94,6 +94,8 @@ struct DiveMeta {
   char     start[20] = "";      // hora local, YYYY-MM-DDTHH:MM; vacía si no se sabe
   bool     sim = false;
   int8_t   safety = -1;         // parada de seguridad: 1 hecha, 0 sin acabar, -1 no tocaba
+  uint8_t  o2 = 0;              // % de oxígeno del nitrox, 0 = aire
+  int16_t  cns = -1;            // reloj de oxígeno al salir (%), -1 = no se sabe
   uint32_t boot = 0;            // para ponerle fecha cuando el móvil dé la hora
   int32_t  bootSec = 0;
 
@@ -124,12 +126,14 @@ struct DiveMeta {
     else if (is("inicio")) setStart(v);
     else if (is("simulada")) sim = atoi(v);
     else if (is("parada")) safety = atoi(v);
+    else if (is("o2")) { int v2 = atoi(v); o2 = v2 >= NITROX_MIN && v2 <= NITROX_MAX ? v2 : 0; }
+    else if (is("cns")) cns = atoi(v);
     else if (is("arranque")) boot = strtoul(v, nullptr, 10);
     else if (is("segundo")) bootSec = atoi(v);
   }
   int print(char* out, size_t n) const {
-    return snprintf(out, n, "sitio=%s\ninicio=%s\nsimulada=%d\nparada=%d\narranque=%lu\nsegundo=%ld\n",
-                    site, start, sim, safety, (unsigned long)boot, (long)bootSec);
+    return snprintf(out, n, "sitio=%s\ninicio=%s\nsimulada=%d\nparada=%d\no2=%d\ncns=%d\narranque=%lu\nsegundo=%ld\n",
+                    site, start, sim, safety, o2, cns, (unsigned long)boot, (long)bootSec);
   }
 };
 
@@ -160,22 +164,28 @@ inline void jsonDive(Sink& o, const DiveMeta& m, const DiveStats& s) {
   o.fmt("{\"id\":%u,\"location\":\"", m.id); o.json(m.site);
   o.fmt("\",\"startTime\":\"%s\",\"sim\":%s,\"durationMin\":%.1f,\"maxDepth\":%.1f,\"avgDepth\":%.1f,\"minDepth\":%.1f,",
         m.start, m.sim ? "true" : "false", s.end_t / 60.0f, s.maxDepth, s.avgDepth(), s.minDepth);
-  o.fmt("\"tempMax\":%.1f,\"tempMin\":%.1f,\"avgHeading\":%.0f,\"maxAscent\":%.1f,\"gas\":\"Aire\",\"hasDeco\":%s,\"safetyStop\":%s,\"mini\":[",
-        s.rows ? s.maxTemp : 0.0f, s.rows ? s.minTemp : 0.0f, s.avgHeading(), s.maxAscent,
+  o.fmt("\"tempMax\":%.1f,\"tempMin\":%.1f,\"avgHeading\":%.0f,\"maxAscent\":%.1f,\"o2\":%d,\"cns\":%d,\"hasDeco\":%s,\"safetyStop\":%s,\"mini\":[",
+        s.rows ? s.maxTemp : 0.0f, s.rows ? s.minTemp : 0.0f, s.avgHeading(), s.maxAscent, m.o2, m.cns,
         s.maxCeiling > 0 ? "true" : "false", m.safety < 0 ? "null" : m.safety ? "true" : "false");
   for (int i = 0; i < s.miniN; i++) o.fmt(i ? ",%.1f" : "%.1f", s.mini[i]);
   o.str("]}");
 }
 inline void jsonSample(Sink& o, const LogRow& r, bool first) {
-  o.fmt("%s{\"t\":%.2f,\"depth\":%.1f,\"temp\":%.1f,\"heading\":%.0f}", first ? "" : ",", r.t / 60.0f, r.depth, r.temp, r.heading);
+  o.fmt("%s{\"t\":%.2f,\"depth\":%.1f,\"temp\":%.1f,\"heading\":%.0f,\"ndl\":%.0f,\"ceiling\":%.1f}", first ? "" : ",",
+        r.t / 60.0f, r.depth, r.temp, r.heading, r.ndl, r.ceiling);
 }
 
-// UDDF 3.2: tiempos en segundos, temperaturas en kelvin
-inline void uddfOpen(Sink& o) {
+// UDDF 3.2: tiempos en segundos, temperaturas en kelvin.
+// gases: un bit por cada mezcla que sale en el fichero (bit 0 = aire, bit 32 = EAN32)
+inline void uddfOpen(Sink& o, uint64_t gases) {
   o.str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<uddf xmlns=\"http://www.streit.cc/uddf/3.2/\" version=\"3.2.0\">\n"
         "<generator><name>DiveComputer</name><type>divecomputer</type></generator>\n"
-        "<gasdefinitions><mix id=\"aire\"><name>Aire</name><o2>0.21</o2><n2>0.79</n2><he>0.0</he></mix></gasdefinitions>\n");
+        "<gasdefinitions>");
+  if (gases & 1) o.str("<mix id=\"gas-0\"><name>Aire</name><o2>0.21</o2><n2>0.79</n2><he>0.0</he></mix>");
+  for (int p = NITROX_MIN; p <= NITROX_MAX; p++)
+    if (gases >> p & 1) o.fmt("<mix id=\"gas-%d\"><name>EAN%d</name><o2>0.%d</o2><n2>0.%d</n2><he>0.0</he></mix>", p, p, p, 100 - p);
+  o.str("</gasdefinitions>\n");
 }
 inline void uddfSite(Sink& o, const DiveMeta& m) {
   if (!m.site[0]) return;
@@ -188,9 +198,11 @@ inline void uddfDiveOpen(Sink& o, const DiveMeta& m) {
   if (m.start[0]) o.fmt("<datetime>%s:00</datetime>", m.start);
   o.str("</informationbeforedive>\n<samples>\n");
 }
-inline void uddfSample(Sink& o, const LogRow& r, bool first) {
+inline void uddfSample(Sink& o, const DiveMeta& m, const LogRow& r, bool first) {
+  char gas[32] = "";
+  if (first) snprintf(gas, sizeof(gas), "<switchmix ref=\"gas-%d\"/>", m.o2);
   o.fmt("<waypoint><depth>%.1f</depth><divetime>%lu</divetime>%s<temperature>%.2f</temperature></waypoint>\n",
-        r.depth, (unsigned long)r.t, first ? "<switchmix ref=\"aire\"/>" : "", r.temp + 273.15f);
+        r.depth, (unsigned long)r.t, gas, r.temp + 273.15f);
 }
 inline void uddfDiveClose(Sink& o, const DiveStats& s) {
   o.fmt("</samples>\n<informationafterdive><lowesttemperature>%.2f</lowesttemperature><greatestdepth>%.1f</greatestdepth>"

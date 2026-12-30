@@ -8,10 +8,11 @@ portal web por WiFi.
 ## Qué hace
 
 - Profundidad, tiempo, temperatura, límite sin descompresión y paradas
-- Avisos: subida rápida, parada de seguridad, techo de descompresión, fallo del sensor, agua dentro y batería baja
+- Aire o nitrox (22–40 %), con su profundidad máxima y el oxígeno acumulado
+- Tiempo que falta para poder volar
+- Avisos: subida rápida, parada de seguridad, techo de descompresión, demasiado oxígeno, fallo del sensor, agua dentro y batería baja
 - Recuerda el nitrógeno al apagarlo y sigue la misma inmersión si se reinicia bajo el agua
 - Registro de cada inmersión, con exportación a UDDF (Subsurface, DiveDrop → MySSI…)
-- Solo aire
 
 ## Montarlo
 
@@ -27,12 +28,13 @@ Pines, estructura del código y API: [CLAUDE.md](CLAUDE.md).
 1. Enciéndelo fuera del agua: al arrancar mide la presión de superficie.
 2. Conéctate a la WiFi `Brujula-Calib` y abre http://192.168.4.1 en el navegador. El móvil le da la hora y con ella
    descuenta el tiempo que has pasado en superficie.
-3. Comprueba que todo sale en verde en *Equipo* y que la pantalla no pone `SIMULACION`.
+3. Comprueba que en *Resumen* no hay ningún aviso y que la pantalla no pone `SIMULACION`.
+4. Si llevas nitrox, analiza la botella y ponlo en *Gas*. Hay que hacerlo antes de cada inmersión: siempre vuelve a aire.
 
 ## Llevar una inmersión a MySSI, con su perfil
 
 1. Conectado a `Brujula-Calib`, abre http://192.168.4.1 en Chrome, no en la ventana que se abre sola al conectarte: ahí no se
    puede descargar.
-2. *Bitácora* → la inmersión → *Exportar (UDDF)*.
+2. *Inmersiones* → la inmersión → *Exportar (UDDF)*.
 3. Vuelve a tu internet y abre el fichero con [DiveDrop](https://divedrop.app), que lo sube a MySSI. También lo abre
    Subsurface.

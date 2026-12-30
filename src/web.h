@@ -1,721 +1,543 @@
+// Portal web. Sin dependencias ni nada de fuera: el móvil está en la WiFi del ordenador de buceo, sin internet.
+// El aspecto es el de openHealth: la interfaz en tinta y un color para cada medida (--d-…).
 #pragma once
-// web.h — Portal "Bitácora de Buceo"
-// Vanilla JS puro, CERO dependencias de CDN.
-// Funciona cuando el móvil está conectado al AP del ESP32 (sin internet).
 
 static const char PAGE_HTML[] PROGMEM = R"HTMLEND(<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Bitácora de Buceo</title>
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f3f4f8" media="(prefers-color-scheme: light)">
+<title>openDive</title>
 <style>
-*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-:root{
-  --bg:#08141e;--panel:#0e2030;--pb:#1c3a50;
-  --acc:#f4a948;--txt:#e9f1f7;--dim:#90a8ba;--fnt:#5e788b;
-  --good:#54d691;--warn:#ff8a5c;--cool:#4fd2e0;--grid:#1a3348;
-  --r:12px;--mono:'SF Mono',Menlo,Consolas,monospace
-}
-html,body{height:100%;background:var(--bg);color:var(--txt);
-  font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
-#app{display:flex;flex-direction:column;height:100dvh;max-width:480px;margin:0 auto}
-#hdr{flex-shrink:0}
-#screen{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
-#tabbar{flex-shrink:0;padding-bottom:env(safe-area-inset-bottom,0px)}
-.hdr{display:flex;align-items:center;justify-content:space-between;
-  padding:14px 18px 12px;border-bottom:1px solid var(--pb);background:var(--panel)}
-.hdr-title{font-size:17px;font-weight:700;letter-spacing:.3px}
-.hdr-sub{font-size:11px;color:var(--dim);font-family:var(--mono);margin-top:1px}
-.hdr-badge{font-size:10px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;
-  padding:3px 8px;border-radius:20px;background:#f4a94822;color:var(--acc);border:1px solid #f4a94844}
-.hdr-badge.warn{background:#ff8a5c22;color:var(--warn);border-color:#ff8a5c44}
-.tabbar{display:flex;background:var(--panel);border-top:1px solid var(--pb);padding:0 4px}
-.tab-btn{flex:1;display:flex;flex-direction:column;align-items:center;padding:10px 4px 8px;
-  gap:4px;border:none;background:none;color:var(--dim);font-size:10px;font-weight:600;
-  letter-spacing:.5px;text-transform:uppercase;cursor:pointer;transition:color .15s;position:relative}
-.tab-btn.active{color:var(--acc)}
-.tab-btn.active::after{content:'';position:absolute;top:0;left:20%;right:20%;height:2px;
-  background:var(--acc);border-radius:0 0 2px 2px}
-.tab-icon{width:22px;height:22px}
-.panel{background:var(--panel);border:1px solid var(--pb);border-radius:var(--r);overflow:hidden}
-.scr-pad{padding:12px 14px 28px}
-.sec-title{font-size:10px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;
-  color:var(--fnt);margin-bottom:10px}
-.metrics{display:grid;gap:8px;margin-bottom:8px}
-.m2{grid-template-columns:repeat(2,1fr)}
-.m3{grid-template-columns:repeat(3,1fr)}
-.m4{grid-template-columns:repeat(4,1fr)}
-.metric{background:var(--panel);border:1px solid var(--pb);border-radius:10px;padding:10px 12px}
-.metric-lbl{font-size:9.5px;font-weight:600;letter-spacing:.9px;text-transform:uppercase;
-  color:var(--fnt);margin-bottom:4px}
-.metric-val{font-size:20px;font-weight:700;font-family:var(--mono);color:var(--txt);line-height:1}
-.metric-unit{font-size:10px;color:var(--dim);font-family:var(--mono);margin-top:2px}
-.acc .metric-val{color:var(--acc)}
-.good .metric-val{color:var(--good)}
-.cool .metric-val{color:var(--cool)}
-.status-row{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--panel);
-  border:1px solid var(--pb);border-radius:var(--r);margin-bottom:8px}
-.sdot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
-.sdot-ok{background:var(--good)}
-.sdot-warn{background:var(--warn);animation:pulse 1.4s infinite}
-.status-lbl{font-size:13px;color:var(--dim)}
-.dive-card{display:flex;align-items:center;gap:14px;padding:12px 14px;
-  border-bottom:1px solid var(--pb);cursor:pointer;transition:background .1s}
-.dive-card:last-child{border-bottom:none}
-.dive-card:active{background:#1c3a5044}
-.card-date{font-size:11px;color:var(--dim);font-family:var(--mono);margin-bottom:3px}
-.card-depth{font-size:18px;font-weight:700;font-family:var(--mono);color:var(--acc)}
-.card-dur{font-size:11px;color:var(--fnt);font-family:var(--mono)}
-.det-tabs{display:flex;background:#1c3a5044;border-radius:8px;padding:3px;margin-bottom:12px}
-.det-tab{flex:1;padding:7px 4px;text-align:center;border:none;background:none;font-size:12px;
-  font-weight:600;color:var(--dim);border-radius:6px;cursor:pointer;transition:all .15s}
-.det-tab.active{background:var(--panel);color:var(--txt);box-shadow:0 1px 4px #0006}
-.prog-wrap{height:8px;background:var(--pb);border-radius:9px;overflow:hidden;margin-bottom:14px}
-.prog-bar{height:100%;border-radius:9px;transition:width .2s linear;
-  background:var(--acc);box-shadow:0 0 10px #f4a94866}
-.btn-acc{width:100%;padding:14px;border:none;cursor:pointer;border-radius:var(--r);
-  background:var(--acc);color:#08141e;font-size:15px;font-weight:700;letter-spacing:.3px;
-  box-shadow:0 0 18px #f4a94844}
-.btn-ghost{width:100%;padding:13px;cursor:pointer;border-radius:var(--r);background:transparent;
-  color:var(--txt);border:1px solid var(--pb);font-size:15px;font-weight:700}
-.btn-row{display:flex;gap:10px}
-.btn-row .btn-acc,.btn-row .btn-ghost{flex:1;width:auto}
-.cal-stats{display:flex;gap:22px;justify-content:center;margin-top:6px}
-.cal-stat{text-align:center}
-.cal-stat-lbl{font-size:9.5px;font-weight:600;letter-spacing:1px;text-transform:uppercase;color:var(--fnt)}
-.cal-stat-val{font-size:19px;font-weight:700;font-family:var(--mono);color:var(--txt);margin-top:3px}
-.cal-stat-val.a{color:var(--acc)}
-.done-badge{display:inline-flex;align-items:center;gap:7px;background:#54d69122;
-  border:1px solid #54d69155;border-radius:8px;padding:6px 12px;
-  font-size:13px;font-weight:700;color:var(--good)}
-.empty{text-align:center;padding:48px 24px;color:var(--dim)}
-.spinner{width:32px;height:32px;border:3px solid var(--pb);border-top-color:var(--acc);
-  border-radius:50%;animation:spin .7s linear infinite;margin:40px auto}
-.back-btn{display:flex;align-items:center;gap:6px;background:none;border:none;
-  color:var(--dim);font-size:14px;font-weight:600;cursor:pointer;padding:0;margin-bottom:14px}
-.chart-box{padding:12px 4px 4px;overflow:hidden;min-height:60px}
-.st-row{display:flex;align-items:center;gap:12px;padding:11px 14px;border-bottom:1px solid var(--pb);font-size:13px}
-.st-row:last-child{border-bottom:none}
-.st-row b{margin-left:auto;font-family:var(--mono);font-weight:700;text-align:right}
-.tag{font-size:9.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;padding:2px 7px;border-radius:20px;
-  background:#ff8a5c22;color:var(--warn);border:1px solid #ff8a5c44;margin-left:6px}
-.tag.sim{background:#c86bff22;color:#d79bff;border-color:#c86bff55}
-a.btn-ghost{display:block;text-align:center;text-decoration:none}
-@keyframes spin{to{transform:rotate(360deg)}}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
-@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-.fade-up{animation:fadeUp .22s ease both}
+:root{--bg:#0b0d12;--bg-el:#11141b;--surface:#171a21;--surface-2:#222732;--surface-3:#313746;--label:#f4f6fb;
+--label-2:rgba(226,232,245,.66);--label-3:rgba(226,232,245,.36);--label-4:rgba(226,232,245,.16);--sep:rgba(148,160,190,.2);
+--green:#30d158;--red:#ff5650;--orange:#ff9f2e;--acc:#eef1f8;--on-acc:#12151c;--acc-soft:rgba(226,232,245,.1);--thumb:#48506a;
+--d-depth:#4f8dff;--d-gas:#c0e63c;--d-fly:#64d2ff;--d-n2:#a78bfa;--d-temp:#ff8636;--d-nav:#2fd9bd;--d-sys:#a3b1c6;
+--ease:cubic-bezier(.32,.72,0,1);--fast:140ms;--mid:220ms;--slow:420ms;color-scheme:dark}
+@media (prefers-color-scheme:light){:root{--bg:#f3f4f8;--bg-el:#f8f9fc;--surface:#fff;--surface-2:#eceef3;--surface-3:#dfe2ea;--label:#12151c;
+--label-2:rgba(38,46,66,.74);--label-3:rgba(38,46,66,.42);--label-4:rgba(38,46,66,.15);--sep:rgba(38,46,66,.16);
+--green:#1f9d48;--red:#dc2f26;--orange:#c96a00;--acc:#1b2130;--on-acc:#fff;--acc-soft:rgba(38,46,66,.08);--thumb:#fff;
+--d-depth:#2467ea;--d-gas:#7c9400;--d-fly:#0a8bd0;--d-n2:#7c4fe0;--d-temp:#e06410;--d-nav:#0c9484;--d-sys:#64748b;color-scheme:light}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--label);font:17px/1.3 -apple-system,BlinkMacSystemFont,"SF Pro Text",Roboto,"Segoe UI",system-ui,sans-serif}
+body{min-height:100dvh;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+a{color:inherit;text-decoration:none}
+svg{display:block}
+.i{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.num,.value,.last{font-variant-numeric:tabular-nums}
+:focus-visible{outline:2px solid var(--label);outline-offset:2px}
+.screen{max-width:720px;margin:0 auto;padding:0 16px calc(96px + env(safe-area-inset-bottom))}
+.bar{position:sticky;top:0;z-index:10;height:calc(48px + env(safe-area-inset-top));padding:env(safe-area-inset-top) 8px 0;margin:0 -16px;display:flex;
+align-items:center;justify-content:space-between;transition:background var(--mid) var(--ease)}
+.bar.solid{background:color-mix(in srgb,var(--bg-el) 94%,transparent);backdrop-filter:blur(20px);box-shadow:0 .5px 0 var(--sep)}
+.bar b{position:absolute;left:64px;right:64px;text-align:center;font-weight:600;opacity:0;transition:opacity var(--mid);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar.solid b{opacity:1}
+.bar .side{position:relative;z-index:1;display:flex;gap:8px;min-width:36px}
+.head{padding:4px 0 14px}
+.head h1{margin:0;font-size:32px;font-weight:700;letter-spacing:-.02em;line-height:1.15;overflow-wrap:anywhere}
+.head p{margin:3px 0 0;color:var(--label-2);font-size:15px}
+.head p::first-letter{text-transform:uppercase}
+.nav .cards>*,.nav .group,.nav .head{animation:appear var(--slow) var(--ease) both}
+@keyframes appear{from{opacity:0;transform:translateY(10px)}}
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.lit{background:radial-gradient(130% 120% at 100% 0,color-mix(in srgb,var(--c) 18%,transparent),transparent 62%),var(--surface)}
+.card{position:relative;display:flex;flex-direction:column;align-items:stretch;width:100%;min-width:0;min-height:164px;padding:14px 16px;border:0;border-radius:18px;overflow:hidden;text-align:left;
+transition:transform var(--fast) var(--ease)}
+.card.wide{grid-column:1/-1;min-height:0;padding-bottom:16px}
+a.card:active,button.card:active{transform:scale(.985)}
+button{cursor:pointer}
+.top{display:flex;align-items:center;gap:10px;min-height:32px}
+.halo{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--c);background:color-mix(in srgb,var(--c) 17%,transparent)}
+.halo .i{width:18px;height:18px}
+.name{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top+.name{margin-top:8px;font-size:14px}
+.at{margin-left:auto;display:flex;align-items:center;gap:2px;font-size:13px;color:var(--label-2);white-space:nowrap}
+.at .i{width:16px;height:16px;color:var(--label-3)}
+.value{font-size:34px;font-weight:700;letter-spacing:-.025em;line-height:1.12}
+.value small{margin-left:4px;font-size:15px;font-weight:400;letter-spacing:0;color:var(--label-2)}
+.wide>.value,.split{margin-top:10px}
+.line{font-size:14px;line-height:1.4}
+.line.dim,.dim{color:var(--label-2)}
+.split{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.mix{display:flex;gap:2px;height:9px;margin-top:14px;border-radius:5px;overflow:hidden}
+.mix i{background:var(--c);transition:flex var(--slow) var(--ease)}
+.mix i+i{background:var(--surface-3)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:9px;font-size:13px;color:var(--label-2)}
+.legend b{font-weight:500;color:var(--label)}
+.legend i{display:inline-block;width:9px;height:9px;margin-right:6px;border-radius:3px;background:var(--c)}
+.ring{position:relative;flex:none;width:84px;height:84px;display:grid;place-items:center;color:var(--c)}
+.ring>svg:first-child{position:absolute;inset:0;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:8;stroke-linecap:round;stroke:color-mix(in srgb,var(--c) 18%,transparent)}
+.ring circle+circle{stroke:var(--c);transition:stroke-dashoffset var(--slow) var(--ease)}
+.ring .i{width:30px;height:30px}
+.tis{display:flex;align-items:flex-end;gap:3px;height:44px;margin-top:auto}
+.tis i{flex:1;height:100%;border-radius:3px;display:flex;align-items:flex-end;background:color-mix(in srgb,var(--c) 13%,transparent);overflow:hidden}
+.tis i::after{content:"";width:100%;height:var(--h);min-height:2px;border-radius:3px;background:var(--c)}
+.wide .tis{height:56px;margin-top:14px}
+.prof{position:relative;margin:12px -16px -16px;height:76px}
+.prof svg{width:100%;height:100%}
+.trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;grid-column:1/-1}
+.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;grid-column:1/-1}
+.tile{background:var(--surface);border-radius:14px;padding:11px 12px;min-width:0}
+.tile span{display:block;font-size:13px;color:var(--label-2)}
+.tile b{display:block;margin-top:2px;font-size:21px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tile b small{margin-left:3px;font-size:14px;font-weight:400;color:var(--label-2)}
+.note{grid-column:1/-1;display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:18px;background:color-mix(in srgb,var(--c) 14%,var(--surface));font-size:15px;font-weight:500}
+.note .i{flex:none;color:var(--c);width:22px;height:22px}
+.note span{flex:1}
+.note .btn{flex:none}
+.group-title{margin:18px 4px 8px;font-size:15px;font-weight:600}
+.group-title::first-letter{text-transform:uppercase}
+.group-title:first-child{margin-top:2px}
+.group{background:var(--surface);border-radius:18px;overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;width:100%;min-height:58px;padding:9px 14px;position:relative;border:0;background:none;text-align:left}
+.row+.row::before{content:"";position:absolute;top:0;right:0;left:60px;height:.5px;background:var(--sep)}
+.row.dv+.row::before{left:86px}
+a.row:active,button.row:active{background:var(--surface-2)}
+.main{flex:1;min-width:0}
+.title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px;margin-top:1px;font-size:13px;color:var(--label-2)}
+.last{flex:none;font-size:19px;font-weight:700;letter-spacing:-.01em}
+.last small{margin-left:3px;font-size:13px;font-weight:400;color:var(--label-2)}
+.val{flex:none;font-size:15px;color:var(--label-2)}
+.val.bad{color:var(--red)}.val.warn{color:var(--orange)}
+.chev{flex:none;width:18px;height:18px;color:var(--label-3)}
+.sq{flex:none;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;color:var(--c);background:color-mix(in srgb,var(--c) 17%,transparent)}
+.sq .i{width:19px;height:19px}
+.thumb{flex:none;width:60px;height:38px;border-radius:10px;overflow:hidden;background:color-mix(in srgb,var(--c) 11%,transparent)}
+.thumb svg{width:100%;height:100%}
+.tag{display:inline-flex;align-items:center;height:19px;padding:0 7px;border-radius:99px;background:color-mix(in srgb,var(--c) 18%,transparent);color:var(--label);font-size:11.5px;font-weight:600}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;width:100%;height:50px;padding:0 20px;border:0;border-radius:14px;background:var(--acc);color:var(--on-acc);
+font-weight:600;transition:transform var(--fast) var(--ease),opacity var(--fast)}
+.btn:active{transform:scale(.97)}
+.btn:disabled{opacity:.4;cursor:default;transform:none}
+.btn .i{width:20px;height:20px}
+.btn.second{background:var(--surface);color:var(--label)}
+.sheet .btn.second,.card .btn.second{background:var(--surface-2)}
+.btn.danger{background:var(--surface-2);color:var(--red)}
+.btn.small{width:auto;height:38px;padding:0 14px;border-radius:99px;font-size:14px}
+.link{display:block;width:100%;padding:12px;border:0;background:none;text-align:center;font-size:15px;font-weight:600;color:var(--label-2)}
+.ib{width:36px;height:36px;border:0;border-radius:50%;display:grid;place-items:center;background:var(--surface);transition:transform var(--fast) var(--ease)}
+.ib:active{transform:scale(.92)}
+.ib .i{width:20px;height:20px}
+.ib.plain{background:none}
+.seg{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;height:36px;padding:2px;border-radius:11px;background:var(--surface-2)}
+.seg button{position:relative;z-index:1;border:0;border-radius:9px;background:none;font-size:14px;font-weight:500}
+.seg i{position:absolute;top:2px;bottom:2px;left:2px;width:calc(50% - 2px);border-radius:9px;background:var(--thumb);box-shadow:0 1px 3px rgba(0,0,0,.2);transition:transform var(--mid) var(--ease)}
+.seg.b i{transform:translateX(100%)}
+.tabs{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;justify-content:center;background:color-mix(in srgb,var(--bg-el) 94%,transparent);backdrop-filter:blur(20px);
+box-shadow:0 -.5px 0 var(--sep);padding-bottom:env(safe-area-inset-bottom)}
+.tabs nav{display:grid;grid-template-columns:repeat(3,1fr);width:100%;max-width:560px}
+.tabs a{display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 0;font-size:12px;font-weight:500;color:var(--label-2)}
+.tabs span{display:grid;place-items:center;width:60px;height:30px;border-radius:15px;transition:background var(--mid) var(--ease)}
+.tabs .i{width:23px;height:23px}
+.tabs .on{color:var(--label);font-weight:600}
+.tabs .on span{background:var(--acc-soft)}
+.back{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center;animation:fade var(--mid)}
+@keyframes fade{from{opacity:0}}
+.sheet{width:100%;max-width:560px;max-height:92dvh;overflow-y:auto;background:var(--bg-el);border-radius:24px 24px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom));
+display:flex;flex-direction:column;gap:14px;animation:up var(--slow) var(--ease)}
+@keyframes up{from{transform:translateY(100%)}}
+.sheet h2{margin:2px 4px;font-size:20px;text-align:center}
+.sheet p{margin:0 4px;font-size:15px;color:var(--label-2);text-align:center}
+.pick{display:flex;align-items:center;justify-content:space-between;padding:4px 6px}
+.pick .value{font-size:56px}
+.pick .value small{font-size:24px}
+.pick .ib{width:52px;height:52px;background:var(--surface-2)}
+.pick .ib .i{width:24px;height:24px}
+.pick .ib:disabled{opacity:.3}
+.check{flex:none;width:28px;height:28px;border-radius:50%;border:2px solid var(--label-3);display:grid;place-items:center;color:var(--on-acc);transition:background var(--mid)}
+.check .i{width:16px;height:16px;stroke-width:3;opacity:0}
+.on .check{background:var(--acc);border-color:var(--acc)}
+.on .check .i{opacity:1}
+.sheet .group,.sheet .tile{background:var(--surface)}
+.field{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--label-2)}
+.field input{height:46px;width:100%;padding:0 12px;border:0;border-radius:12px;background:var(--surface);font-size:17px;color:var(--label);outline:none}
+.field input:focus{box-shadow:0 0 0 2px var(--acc)}
+.toast{position:fixed;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));z-index:70;transform:translateX(-50%);padding:11px 18px;border-radius:99px;background:var(--surface-3);
+font-size:15px;font-weight:500;white-space:nowrap;animation:appear var(--mid) var(--ease)}
+.empty{text-align:center;padding:36px 24px}
+.empty .halo{width:64px;height:64px;margin:0 auto 12px}
+.empty .halo .i{width:32px;height:32px}
+.empty h3{margin:0;font-size:20px}
+.ghost{animation:ghost 1.4s ease-in-out infinite alternate;background:var(--surface)}
+@keyframes ghost{to{opacity:.45}}
+.plot{position:relative;margin:12px -6px 0;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.plot svg{width:100%;overflow:visible}
+.plot text{font-size:11px;fill:var(--label-2);font-variant-numeric:tabular-nums}
+.plot .g{stroke:var(--sep);stroke-width:1}
+.read{min-height:20px;margin-top:2px;font-size:14px;color:var(--label-2);font-variant-numeric:tabular-nums}
+.read b{color:var(--label);font-weight:600}
+.dial{width:min(260px,72vw);margin:6px auto 0}
+.dial text{font-size:15px;font-weight:600;fill:var(--label-2)}
+@media (min-width:700px){.back{align-items:center}.sheet{border-radius:24px}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<div id="app">
-  <div id="hdr"></div>
-  <div id="screen"></div>
-  <div id="tabbar"></div>
-</div>
+<main class="screen" id="app"></main>
+<div class="tabs"><nav id="tabs"></nav></div>
+<div id="over"></div>
 <script>
-// ── estado global ─────────────────────────────────────────────
-var S = {
-  tab: 0,
-  sel: -1,
-  dives: null,
-  st: null,
-  detTab: 0,
-  cal: {
-    phase: 'idle',
-    prog: 0, qual: 0, hdg: 0,
-    cov: new Array(24).fill(0),
-    off: {x:0, y:0, z:0},
-    saved: null
+'use strict';
+const $=q=>document.querySelector(q);
+const esc=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const S={st:null,dives:null,off:0,cal:null,seg:0};
+const ICON={
+home:'<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v11h5v-6h4v6h5V9"/>',
+dive:'<path d="M3 6c2-2 4-2 6 0s4 2 6 0 4-2 6 0M12 10v10M8 16l4 4 4-4"/>',
+gear:'<rect x="6" y="6" width="12" height="12" rx="4"/><path d="M8.5 6l.8-4h5.4l.8 4M8.5 18l.8 4h5.4l.8-4M12 10v2.5l1.5 1"/>',
+tank:'<path d="M7.5 11a4.5 4.5 0 0 1 9 0v8a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2zM12 6.500V3M9 3h6M7.5 14.500h9"/>',
+plane:'<path d="M12 2.500c1 0 1.6 1 1.6 2.200V9l7.4 4.600v2.100l-7.4-2.200v4.300l2.6 2v1.700L12 20.300l-4.200 1.200v-1.700l2.6-2v-4.300L3 15.700v-2.100L10.4 9V4.700c0-1.200.6-2.200 1.6-2.200z"/>',
+n2:'<circle cx="8" cy="14.5" r="4.5"/><circle cx="16.5" cy="8" r="3.5"/><circle cx="17.5" cy="17.5" r="1.5"/>',
+o2:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+temp:'<path d="M14 14V5a2 2 0 0 0-4 0v9a4 4 0 1 0 4 0zM12 9v8"/>',
+nav:'<circle cx="12" cy="12" r="9"/><path d="M15.5 8.500l-2 5-5 2 2-5z"/>',
+gauge:'<path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="M12 13l4-4"/>',
+card:'<path d="M6 3h8l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a1 1 0 0 1 1-1zM9 7v3M12.5 7v3"/>',
+bat:'<rect x="2.5" y="7" width="16" height="10" rx="3"/><path d="M21.5 10.500v3M6 10.500v3M9.5 10.500v3"/>',
+clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+drop:'<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>',
+warn:'<path d="M12 4 2.5 20h19zM12 10v4M12 17h.01"/>',
+back:'<path d="M15 5l-7 7 7 7"/>',go:'<path d="M9 5l7 7-7 7"/>',check:'<path d="M5 12.500l4.5 4.500L19 7.5"/>',
+plus:'<path d="M12 5v14M5 12h14"/>',minus:'<path d="M5 12h14"/>',
+edit:'<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.500l4 4"/>',
+share:'<path d="M12 15V3M7.5 7.5 12 3l4.5 4.5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
+zero:'<path d="M4 12a8 8 0 1 0 2.5-5.800M4 4v4.500h4.5"/>'};
+const ic=(n,c)=>`<svg class="i ${c||''}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+const C=n=>`style="--c:var(--d-${n})"`;
+
+// ── textos y números ──
+const n1=v=>Number(v||0).toLocaleString('es-ES',{minimumFractionDigits:1,maximumFractionDigits:1});
+const n0=v=>Math.round(v||0).toLocaleString('es-ES');
+const dur=m=>{m=Math.round(m);return m<60?m+'<small>min</small>':Math.floor(m/60)+'<small>h</small> '+String(m%60).padStart(2,'0');};
+const durT=m=>{m=Math.round(m);return m<60?m+' min':Math.floor(m/60)+' h '+String(m%60).padStart(2,'0');};
+const day=(d,o)=>d.toLocaleDateString('es-ES',o||{day:'numeric',month:'short'});
+const hour=d=>d.toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});
+const gasName=o=>o?'EAN'+o:'Aire';
+const site=d=>d.location||'Inmersión '+d.id;
+function when(d){
+  const t=new Date(),k=Math.round((new Date(d.getFullYear(),d.getMonth(),d.getDate())-new Date(t.getFullYear(),t.getMonth(),t.getDate()))/864e5);
+  return (k===0?'hoy':k===1?'mañana':k===-1?'ayer':day(d,{weekday:'long'}))+' a las '+hour(d);
+}
+function tags(d){
+  return (d.sim?`<span class="tag" ${C('sys')}>Simulada</span>`:'')+(d.o2?`<span class="tag" ${C('gas')}>EAN${d.o2}</span>`:'')+
+    (d.hasDeco?'<span class="tag" style="--c:var(--red)">Deco</span>':'');
+}
+
+// ── dibujos ──
+// Perfil: la superficie arriba, relleno hasta la profundidad
+function profile(m,w,h,line){
+  if(!m||m.length<2)return '';
+  const top=Math.max(4,...m),y=d=>(3+d/top*(h-7)).toFixed(1),x=i=>(i/(m.length-1)*w).toFixed(1);
+  const p=m.map((d,i)=>x(i)+' '+y(d)).join('L');
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0L${p}L${w} 0Z" fill="var(--c)" opacity=".2"/>`+
+    `<path d="M${p}" fill="none" stroke="var(--c)" stroke-width="${line}" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function ring(p,icon){
+  const L=2*Math.PI*38;
+  return `<div class="ring"><svg viewBox="0 0 84 84"><circle cx="42" cy="42" r="38"/><circle cx="42" cy="42" r="38" stroke-dasharray="${L}" stroke-dashoffset="${L*(1-Math.max(.01,Math.min(1,p)))}"/></svg>${ic(icon)}</div>`;
+}
+const nice=(max,n)=>{for(const s of [1,2,3,5,10,15,20,30,60])if(max/s<=n)return s;return 60;};
+// Gráfica con el tiempo abajo. o: {k: campo, h, min, max, flip: la superficie arriba, unit}
+function plot(id,s,o){
+  const el=document.getElementById(id);if(!el||!s.length)return;
+  const W=el.clientWidth,H=o.h,L=30,R=10,T=8,B=20,end=s[s.length-1].t||1;
+  const x=t=>L+t/end*(W-L-R),y=v=>{const f=(v-o.min)/(o.max-o.min);return T+(o.flip?f:1-f)*(H-T-B);};
+  let g='';
+  const st=nice(o.max-o.min,4);
+  for(let v=Math.ceil(o.min/st)*st;v<=o.max;v+=st)g+=`<path class="g" d="M${L} ${y(v)}H${W-R}"/><text x="${L-7}" y="${y(v)+4}" text-anchor="end">${v}</text>`;
+  const tt=nice(end,5);
+  for(let t=0;t<=end;t+=tt)g+=`<text x="${x(t)}" y="${H-4}" text-anchor="${t?'middle':'start'}">${t}${t+tt>end?' min':''}</text>`;
+  const P=s.map(p=>x(p.t).toFixed(1)+' '+y(p[o.k]).toFixed(1)).join('L'),base=o.flip?T:H-B;
+  let deco='';
+  if(o.ceil&&s.some(p=>p.ceiling>0)){
+    deco=`<path d="M${L} ${T}L${s.map(p=>x(p.t).toFixed(1)+' '+y(p.ceiling).toFixed(1)).join('L')}L${x(end)} ${T}Z" fill="var(--red)" opacity=".55"/>`;
+    const a=s.reduce((m,p)=>p.ceiling>m.ceiling?p:m,s[0]);
+    deco+=`<text x="${Math.min(W-R-4,x(a.t))}" y="${y(a.ceiling)+14}" text-anchor="middle" style="fill:var(--label)">Techo</text>`;
   }
-};
-var _calTimer = null;
-try {
-  var _sc = JSON.parse(localStorage.getItem('dc_cal') || 'null');
-  if (_sc) S.cal.saved = _sc;
-} catch(e) {}
+  const mk=o.k==='depth'?s.reduce((m,p)=>p.depth>m.depth?p:m,s[0]):null;
+  el.innerHTML=`<svg height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${o.name}"><defs><linearGradient id="${id}g" x1="0" y1="${o.flip?0:1}" x2="0" y2="${o.flip?1:0}">`+
+    `<stop offset="0" stop-color="var(--c)" stop-opacity=".05"/><stop offset="1" stop-color="var(--c)" stop-opacity=".38"/></linearGradient></defs>${g}`+
+    `<path d="M${L} ${base}L${P}L${x(end)} ${base}Z" fill="url(#${id}g)"/>${deco}`+
+    `<path d="M${P}" fill="none" stroke="var(--c)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`+
+    (mk?`<circle cx="${x(mk.t)}" cy="${y(mk.depth)}" r="4.5" fill="var(--c)" stroke="var(--surface)" stroke-width="2"/>`:'')+
+    `<g class="cur" visibility="hidden"><path stroke="var(--label-3)" stroke-width="1.5"/><circle r="5" fill="var(--c)" stroke="var(--surface)" stroke-width="2"/></g></svg>`;
+  const cur=el.querySelector('.cur'),out=document.getElementById(id+'r');
+  const idle=out.innerHTML;
+  const move=e=>{
+    const t=(e.clientX-el.getBoundingClientRect().left-L)/(W-L-R)*end;
+    let a=0,b=s.length-1;while(a<b){const m=(a+b)>>1;if(s[m].t<t)a=m+1;else b=m;}
+    const p=s[a];cur.setAttribute('visibility','visible');
+    cur.firstChild.setAttribute('d',`M${x(p.t)} ${T}V${H-B}`);
+    cur.lastChild.setAttribute('cx',x(p.t));cur.lastChild.setAttribute('cy',y(p[o.k]));
+    out.innerHTML=o.say(p);
+  };
+  el.onpointerdown=el.onpointermove=move;
+  el.onpointerleave=el.onpointerup=el.onpointercancel=()=>{cur.setAttribute('visibility','hidden');out.innerHTML=idle;};
+}
+const mmss=m=>{const s=Math.round(m*60);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
+const polar=(r,a)=>[100+r*Math.sin(a*Math.PI/180),100-r*Math.cos(a*Math.PI/180)].map(v=>v.toFixed(1)).join(' ');
+const dial=inner=>`<svg class="dial" viewBox="0 0 200 200" role="img">${inner}`+
+  ['N','E','S','O'].map((t,i)=>{const p=polar(90,i*90).split(' ');return `<text x="${p[0]}" y="${+p[1]+5}" text-anchor="middle"${i?'':' style="fill:var(--label)"'}>${t}</text>`;}).join('')+'</svg>';
+const wedge=(a,r0,r1)=>`M${polar(r0,a+1)}L${polar(r1,a+1)}A${r1} ${r1} 0 0 1 ${polar(r1,a+14)}L${polar(r0,a+14)}A${r0} ${r0} 0 0 0 ${polar(r0,a+1)}Z`;
+// Cuánto tiempo se fue hacia cada lado
+function rose(s){
+  const b=new Array(24).fill(0);s.forEach(p=>b[Math.floor(p.heading/15)%24]++);
+  const top=Math.max(...b);
+  return dial('<circle cx="100" cy="100" r="76" fill="none" stroke="var(--sep)"/><circle cx="100" cy="100" r="46" fill="none" stroke="var(--sep)"/>'+
+    b.map((n,i)=>n?`<path d="${wedge(i*15,14,14+Math.max(3,62*Math.sqrt(n/top)))}" fill="var(--c)" opacity="${(.4+.6*n/top).toFixed(2)}"/>`:'').join(''));
+}
+// Ruta con el rumbo y velocidad constante: solo la forma
+function route(s){
+  let x=0,y=0;const P=[[0,0]];
+  for(let i=1;i<s.length;i++){const d=s[i].t-s[i-1].t,a=s[i].heading*Math.PI/180;x+=d*Math.sin(a);y-=d*Math.cos(a);P.push([x,y]);}
+  const X=P.map(p=>p[0]),Y=P.map(p=>p[1]),x0=Math.min(...X),y0=Math.min(...Y),w=Math.max(...X)-x0,h=Math.max(...Y)-y0,k=136/Math.max(w,h,.1);
+  const Q=P.map(p=>(100+(p[0]-x0-w/2)*k).toFixed(1)+' '+(100+(p[1]-y0-h/2)*k).toFixed(1));
+  const dot=(q,c)=>`<circle cx="${q.split(' ')[0]}" cy="${q.split(' ')[1]}" r="6" fill="${c}" stroke="var(--surface)" stroke-width="2"/>`;
+  return `<svg class="dial" viewBox="0 0 200 200" role="img"><path d="M${Q.join('L')}" fill="none" stroke="var(--c)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`+
+    dot(Q[0],'var(--label)')+dot(Q[Q.length-1],'var(--c)')+'<path d="M186 26V8M181 13l5-5 5 5" fill="none" stroke="var(--label-2)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><text x="186" y="42" text-anchor="middle">N</text></svg>'+
+    `<div class="legend" style="justify-content:center"><span><i style="--c:var(--label);border-radius:50%"></i>Entrada</span><span><i style="border-radius:50%"></i>Salida</span></div>`;
+}
 
-// ── utilidades ────────────────────────────────────────────────
-function esc(t) {
-  return String(t==null?'':t).replace(/[&<>"']/g,function(c){return '&#'+c.charCodeAt(0)+';';});
-}
-function fmtDate(iso) {
-  if (!iso) return 'Sin fecha';
-  try { return new Date(iso).toLocaleDateString('es-ES',{day:'2-digit',month:'short',year:'numeric'}); }
-  catch(e){ return iso; }
-}
-function fmtDT(iso) {
-  if (!iso) return '—';
-  try {
-    var d=new Date(iso);
-    return fmtDate(iso)+' · '+d.toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});
-  } catch(e){ return iso; }
-}
-function fmtDur(m) {
-  if (m==null) return '—';
-  m=Math.round(m);
-  return m>=60?Math.floor(m/60)+'h '+(m%60)+"'":m+"'";
+// ── piezas ──
+const bar=(t,back,side)=>`<div class="bar" id="bar"><div class="side">${back?`<a class="ib plain" href="${back}" aria-label="Atrás">${ic('back')}</a>`:''}</div><b>${esc(t)}</b><div class="side">${side||''}</div></div>`;
+const head=(t,p)=>`<div class="head"><h1>${esc(t)}</h1>${p?`<p>${p}</p>`:''}</div>`;
+const note=(c,i,t,b)=>`<div class="note" style="--c:var(--${c})">${ic(i)}<span>${t}</span>${b||''}</div>`;
+const tile=(l,v)=>`<div class="tile"><span>${l}</span><b>${v}</b></div>`;
+const row=(c,i,t,v,o)=>{o=o||{};const g=o.href?'a':o.act?'button':'div';
+  return `<${g} class="row"${o.href?` href="${o.href}"`:''}${o.act?` data-do="${o.act}"`:''}><div class="sq" ${C(c)}>${ic(i)}</div><div class="main"><div class="title">${t}</div>${o.sub?`<div class="sub">${o.sub}</div>`:''}</div>`+
+    `<div class="val ${o.cls||''}">${v}</div>${g!=='div'?ic('go','chev'):''}</${g}>`;};
+const again=`<button class="btn small second" data-do="clean">Hace más de 48 h</button>`;
+
+function notes(t){
+  let h='';
+  if(S.off>1)h+=note('red','warn','Sin conexión con el ordenador');
+  if(!t)return h;
+  if(t.sim)h+=note('orange','warn','Simulación: no hay sensor de presión');
+  else if(!t.sensor)h+=note('red','warn','El sensor de presión no responde');
+  if(t.leak)h+=note('red','drop','Agua dentro de la carcasa');
+  if(!t.sd)h+=note('orange','card','Sin tarjeta: no se guardan las inmersiones');
+  if(t.battery>=0&&t.battery<=15)h+=note('orange','bat','Batería al '+t.battery+' %');
+  if(t.gapUnknown)h+=note('orange','clock','No sé cuándo fue la última inmersión',again);
+  return h;
 }
 
-// ── SVG mini perfil ───────────────────────────────────────────
-function svgMini(m,w,h) {
-  if (!m||m.length<2) return '<svg width="'+w+'" height="'+h+'"></svg>';
-  var maxD=Math.max(4,Math.max.apply(null,m))*1.08;
-  var pts=m.map(function(d,i){
-    return ((i/(m.length-1))*w).toFixed(1)+','+(2+(d/maxD)*(h-4)).toFixed(1);
-  }).join(' ');
-  var area='M0,2 L'+pts.split(' ').join(' L')+' L'+w+',2 Z';
-  return '<svg viewBox="0 0 '+w+' '+h+'" width="'+w+'" height="'+h+
-    '" style="display:block;max-width:100%" preserveAspectRatio="none">'+
-    '<path d="'+area+'" fill="#f4a948" opacity=".16"/>'+
-    '<polyline points="'+pts+'" fill="none" stroke="#f4a948" stroke-width="1.6" stroke-linejoin="round"/>'+
-    '</svg>';
-}
-
-// ── SVG perfil de profundidad ─────────────────────────────────
-function svgDepth(dive) {
-  var s=dive.samples;
-  if(!s||!s.length) return '';
-  var W=760,H=220,pL=42,pR=16,pT=14,pB=26;
-  var maxT=s[s.length-1].t||1;
-  var maxD=Math.max((dive.maxDepth||0)*1.08,6);
-  function x(t){return pL+(t/maxT)*(W-pL-pR);}
-  function y(d){return pT+(d/maxD)*(H-pT-pB);}
-  var pts=s.map(function(p){return x(p.t).toFixed(1)+','+y(p.depth).toFixed(1);}).join(' ');
-  var area='M'+x(0).toFixed(1)+','+y(0).toFixed(1)+
-    ' L'+pts.split(' ').join(' L')+
-    ' L'+x(maxT).toFixed(1)+','+y(0).toFixed(1)+' Z';
-  var step=(dive.maxDepth||6)>30?10:(dive.maxDepth||6)>15?5:3;
-  var tLines='';
-  for(var d=0;d<=(dive.maxDepth||6)+0.5;d+=step){
-    tLines+='<line x1="'+pL+'" y1="'+y(d).toFixed(1)+'" x2="'+(W-pR)+'" y2="'+y(d).toFixed(1)+
-      '" stroke="#1a3348" stroke-width="1"'+(d>0?' stroke-dasharray="3 5"':'')+'/>' +
-      '<text x="'+(pL-7)+'" y="'+(y(d)+4).toFixed(1)+
-      '" text-anchor="end" font-size="13" fill="#5e788b" font-family="monospace">'+d+'</text>';
+// ── pantallas ──
+function home(){
+  const t=S.st,now=new Date(),h=now.getHours();
+  let c=notes(t);
+  if(t){
+    const o=t.o2||21;
+    c+=`<button class="card wide lit" ${C('gas')} data-do="gas"><div class="top"><div class="halo">${ic('tank')}</div><div class="name">Gas</div><div class="at">Cambiar${ic('go')}</div></div>`+
+      `<div class="split"><div class="value">${gasName(t.o2)}</div>${t.o2?`<div class="line dim" style="text-align:right">Máximo<div class="value" style="font-size:24px;color:var(--label)">${Math.floor(t.mod)}<small>m</small></div></div>`:''}</div>`+
+      `<div class="mix"><i style="flex:${o}"></i><i style="flex:${100-o}"></i></div><div class="legend"><span><i></i>Oxígeno <b>${o} %</b></span><span><i style="background:var(--surface-3)"></i>Nitrógeno <b>${100-o} %</b></span></div></button>`;
+    const max=Math.max(0,...t.tissues),half=[];
+    if(t.fly>0){
+      const total=[24,12,18,24][t.flyWhy]*3600,m=Math.ceil(t.fly/60);
+      c+=`<div class="card wide lit" ${C('fly')}><div class="top"><div class="halo">${ic('plane')}</div><div class="name">Volar</div><div class="at">${['','una inmersión','varias inmersiones','con descompresión'][t.flyWhy]}</div></div>`+
+        `<div class="split"><div><div class="value">${dur(m)}</div><div class="line">${when(new Date(Date.now()+t.fly*1000)).replace(/^./,a=>a.toUpperCase())}</div></div>${ring(1-t.fly/total,'plane')}</div></div>`;
+    }else half.push(`<div class="card lit" ${C('fly')}><div class="top"><div class="halo">${ic('plane')}</div></div><div class="name">Volar</div><div class="value">Ya</div><div class="line dim">Sin espera</div></div>`);
+    half.push(`<div class="card lit" ${C('n2')}><div class="top"><div class="halo">${ic('n2')}</div></div><div class="name">Nitrógeno</div><div class="value">${n0(max)}<small>%</small></div>`+
+      `<div class="tis" role="img" aria-label="Carga de los 16 tejidos">${t.tissues.map(v=>`<i style="--h:${Math.min(100,v)}%"></i>`).join('')}</div></div>`);
+    if(t.cns>=1)half.push(`<div class="card lit" ${C('gas')}><div class="top"><div class="halo">${ic('o2')}</div></div><div class="name">Oxígeno acumulado</div><div class="value">${n0(t.cns)}<small>%</small></div>`+
+      `<div class="mix" style="margin-top:auto;margin-bottom:6px"><i style="flex:${Math.min(100,t.cns)}"></i><i style="flex:${Math.max(0,100-t.cns)}"></i></div></div>`);
+    if(half.length%2)half[0]=half[0].replace('card lit','card wide lit');
+    c+=half.join('');
+  }else if(S.off<2)c+='<div class="card wide ghost"></div>'.repeat(3);
+  const d=(S.dives||[]).filter(x=>!x.sim),l=d[d.length-1];
+  if(l){
+    c+=`<a class="card wide lit" ${C('depth')} href="#/inmersion/${l.id}"><div class="top"><div class="halo">${ic('dive')}</div><div class="name">Última inmersión</div><div class="at">${l.startTime?day(new Date(l.startTime)):''}${ic('go')}</div></div>`+
+      `<div class="split"><div><div class="value">${n1(l.maxDepth)}<small>m</small></div><div class="line dim">${durT(l.durationMin)}${l.location?' · '+esc(l.location):''}</div></div></div><div class="prof">${profile(l.mini,360,76,2.4)}</div></a>`+
+      `<div class="trio">${tile('Inmersiones',d.length)}${tile('Bajo el agua',dur(d.reduce((a,x)=>a+x.durationMin,0)))}${tile('Más honda',n1(Math.max(...d.map(x=>x.maxDepth)))+'<small>m</small>')}</div>`;
   }
-  var tStep=maxT>40?10:5, tLabels='';
-  for(var t=0;t<=maxT;t+=tStep){
-    tLabels+='<text x="'+x(t).toFixed(1)+'" y="'+(H-7)+
-      '" text-anchor="middle" font-size="12" fill="#5e788b" font-family="monospace">'+t+"'</text>";
+  const hi=h<6?'Buenas noches':h<13?'Buenos días':h<21?'Buenas tardes':'Buenas noches';
+  return bar(hi)+head(hi,day(now,{weekday:'long',day:'numeric',month:'long'}))+`<div class="cards">${c}</div>`;
+}
+
+function list(){
+  const all=S.dives||[],dated=all.filter(d=>!d.sim&&d.startTime).length;
+  const side=dated?`<a class="ib" href="/api/uddf" aria-label="Exportar las que tienen fecha">${ic('share')}</a>`:'';
+  let h=bar('Inmersiones','',side)+head('Inmersiones',all.length?(all.length===1?'1 inmersión':all.length+' inmersiones'):'');
+  if(!S.dives)return h+'<div class="group ghost" style="height:240px"></div>';
+  if(!all.length)return h+`<div class="empty" ${C('depth')}><div class="halo">${ic('dive')}</div><h3>Todavía no hay ninguna</h3></div>`;
+  let last=null;
+  const order=all.slice().sort((a,b)=>(b.startTime||'').localeCompare(a.startTime||'')||b.id-a.id);
+  for(const d of order){
+    const t=d.startTime&&new Date(d.startTime),k=t?day(t,{month:'long',year:'numeric'}):'Sin fecha';
+    if(k!==last){h+=(last===null?'':'</div>')+`<div class="group-title">${k}</div><div class="group">`;last=k;}
+    h+=`<a class="row dv" ${C('depth')} href="#/inmersion/${d.id}"><div class="thumb">${profile(d.mini,60,38,1.8)}</div><div class="main"><div class="title">${esc(site(d))}</div>`+
+      `<div class="sub">${t?day(t)+' · ':''}${durT(d.durationMin)}${tags(d)}</div></div><div class="last">${n1(d.maxDepth)}<small>m</small></div>${ic('go','chev')}</a>`;
   }
-  var deep=s[0];
-  for(var j=1;j<s.length;j++) if(s[j].depth>deep.depth) deep=s[j];
-  var tLo=99,tHi=-99;
-  for(var k=0;k<s.length;k++){if(s[k].temp<tLo)tLo=s[k].temp;if(s[k].temp>tHi)tHi=s[k].temp;}
-  var tSpan=Math.max(tHi-tLo,0.1);
-  function yt(c){return pT+(1-(c-(tLo-1))/((tHi+1)-(tLo-1)))*(H-pT-pB);}
-  var tPts=s.map(function(p){return x(p.t).toFixed(1)+','+yt(p.temp).toFixed(1);}).join(' ');
-  return '<svg viewBox="0 0 '+W+' '+H+'" width="100%" style="display:block" preserveAspectRatio="none">'+
-    '<defs><linearGradient id="dpg" x1="0" y1="0" x2="0" y2="1">'+
-    '<stop offset="0%" stop-color="#f4a948" stop-opacity=".38"/>'+
-    '<stop offset="100%" stop-color="#f4a948" stop-opacity=".02"/></linearGradient></defs>'+
-    tLines+tLabels+
-    '<path d="'+area+'" fill="url(#dpg)"/>'+
-    '<polyline points="'+pts+'" fill="none" stroke="#f4a948" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>'+
-    '<polyline points="'+tPts+'" fill="none" stroke="#4fd2e0" stroke-width="1.5" stroke-dasharray="2 4" opacity=".8"/>'+
-    '<circle cx="'+x(deep.t).toFixed(1)+'" cy="'+y(deep.depth).toFixed(1)+'" r="4.5" fill="#f4a948" stroke="#0e2030" stroke-width="2"/>'+
-    '<text x="'+x(deep.t).toFixed(1)+'" y="'+(y(deep.depth)+20).toFixed(1)+
-    '" text-anchor="middle" font-size="13" font-family="monospace" font-weight="700" fill="#f4a948">'+
-    (dive.maxDepth||0).toFixed(1)+' m</text>'+
-    '</svg>';
+  return h+'</div>';
 }
 
-// ── SVG rosa de brújula ───────────────────────────────────────
-function svgCompass(dive) {
-  var s=(dive.samples||[]).filter(function(p){return p.heading>=0;});
-  if(!s.length) return '<div class="empty">Sin brújula</div>';
-  var sz=230,cx=sz/2,cy=sz/2,R=sz/2-22;
-  var maxT=s[s.length-1].t||1;
-  function toXY(h,t){
-    var r=18+(t/maxT)*(R-18),a=(h-90)*Math.PI/180;
-    return [cx+r*Math.cos(a),cy+r*Math.sin(a)];
-  }
-  var spiral=s.map(function(p){var pt=toXY(p.heading,p.t);return pt[0].toFixed(1)+','+pt[1].toFixed(1);}).join(' ');
-  var sx=0,sy=0;
-  for(var i=0;i<s.length;i++){sx+=Math.cos((s[i].heading-90)*Math.PI/180);sy+=Math.sin((s[i].heading-90)*Math.PI/180);}
-  var mH=((Math.atan2(sy,sx)*180/Math.PI+90)%360+360)%360;
-  var nd=toXY(mH,maxT);
-  var ticks='';
-  for(var a=0;a<360;a+=30){
-    var rad=(a-90)*Math.PI/180,r1=R,r2=R-(a%90===0?10:6);
-    ticks+='<line x1="'+(cx+r1*Math.cos(rad)).toFixed(1)+'" y1="'+(cy+r1*Math.sin(rad)).toFixed(1)+
-      '" x2="'+(cx+r2*Math.cos(rad)).toFixed(1)+'" y2="'+(cy+r2*Math.sin(rad)).toFixed(1)+
-      '" stroke="#5e788b" stroke-width="'+(a%90===0?1.6:1)+'"/>';
-  }
-  var cards='';
-  [['N',0],['E',90],['S',180],['O',270]].forEach(function(c){
-    var rad=(c[1]-90)*Math.PI/180,rr=R+12;
-    cards+='<text x="'+(cx+rr*Math.cos(rad)).toFixed(1)+'" y="'+(cy+rr*Math.sin(rad)+4).toFixed(1)+
-      '" text-anchor="middle" font-size="14" font-weight="700" font-family="sans-serif" fill="'+
-      (c[0]==='N'?'#f4a948':'#90a8ba')+'">'+c[0]+'</text>';
-  });
-  return '<svg viewBox="0 0 '+sz+' '+sz+'" width="100%" style="display:block">'+
-    '<circle cx="'+cx+'" cy="'+cy+'" r="'+R+'" fill="none" stroke="#1a3348" stroke-width="1"/>'+
-    '<circle cx="'+cx+'" cy="'+cy+'" r="'+(R*.66).toFixed(1)+'" fill="none" stroke="#1a3348" stroke-width="1" stroke-dasharray="2 5"/>'+
-    '<circle cx="'+cx+'" cy="'+cy+'" r="'+(R*.33).toFixed(1)+'" fill="none" stroke="#1a3348" stroke-width="1" stroke-dasharray="2 5"/>'+
-    ticks+cards+
-    '<polyline points="'+spiral+'" fill="none" stroke="#4fd2e0" stroke-width="1.6" opacity=".8" stroke-linejoin="round"/>'+
-    '<line x1="'+cx+'" y1="'+cy+'" x2="'+nd[0].toFixed(1)+'" y2="'+nd[1].toFixed(1)+
-    '" stroke="#f4a948" stroke-width="2.6" stroke-linecap="round"/>'+
-    '<circle cx="'+cx+'" cy="'+cy+'" r="4" fill="#f4a948"/>'+
-    '</svg>';
+function detail(id){
+  const d=(S.dives||[]).find(x=>x.id===id);
+  if(!d)return bar('','#/inmersiones')+(S.dives?head('No está'):'<div class="card wide ghost" style="height:240px"></div>');
+  if(!d.samples)samples(d);
+  const t=d.startTime&&new Date(d.startTime),s=d.samples,nav=s&&s.some(p=>p.heading>=0);
+  let c=`<div class="card wide lit" ${C('depth')}><div class="top"><div class="halo">${ic('dive')}</div><div class="name">Profundidad</div></div><div class="value">${n1(d.maxDepth)}<small>m</small></div>`+
+    `<div class="read" id="pdr">Media ${n1(d.avgDepth)} m</div><div class="plot" id="pd" style="height:210px"></div></div>`+
+    `<div class="trio">${tile('Duración',dur(d.durationMin))}${tile('Gas',gasName(d.o2))}${tile('Oxígeno',d.cns<0?'—':d.cns+'<small>%</small>')}</div>`+
+    `<div class="duo">${tile('Subida más rápida',n0(d.maxAscent)+'<small>m/min</small>')}${tile('Parada de seguridad',d.safetyStop===null?'—':d.safetyStop?'Hecha':'Sin acabar')}</div>`;
+  if(!s||s.some(p=>p.temp))c+=`<div class="card wide lit" ${C('temp')}><div class="top"><div class="halo">${ic('temp')}</div><div class="name">Temperatura</div></div><div class="value">${n1(d.tempMin)}<small>°C</small></div>`+
+    `<div class="read" id="ptr">Máxima ${n1(d.tempMax)} °C</div><div class="plot" id="pt" style="height:120px"></div></div>`;
+  if(nav){const p=s.filter(q=>q.heading>=0);
+    c+=`<div class="card wide lit" ${C('nav')}><div class="top"><div class="halo">${ic('nav')}</div><div class="name">Rumbo</div></div>`+
+      `<div class="seg ${S.seg?'b':''}" style="margin-top:12px"><i></i><button data-do="seg0">Direcciones</button><button data-do="seg1">Ruta aproximada</button></div>${S.seg?route(p):rose(p)}</div>`;}
+  c+=`<div style="grid-column:1/-1">${d.startTime?`<a class="btn second" href="/api/uddf?id=${id}">${ic('share')}Exportar (UDDF)</a>`:`<button class="btn second" data-do="edit">${ic('edit')}Pon la fecha para exportar</button>`}`+
+    `<a class="link" href="/data?id=${id}" download="buceo-${id}.csv">Datos (CSV)</a></div>`;
+  return bar(site(d),'#/inmersiones',`<button class="ib" data-do="edit" aria-label="Editar">${ic('edit')}</button>`)+
+    head(site(d),(t?day(t,{weekday:'long',day:'numeric',month:'long',year:'numeric'})+' · '+hour(t):'Sin fecha')+(tags(d)?`<span style="display:flex;gap:6px;margin-top:8px">${tags(d)}</span>`:''))+`<div class="cards">${c}</div>`;
+}
+function draw(id){
+  const d=(S.dives||[]).find(x=>x.id===id),s=d&&d.samples;if(!s||!s.length)return;
+  const lim=p=>p.ceiling>0?'techo '+n1(p.ceiling)+' m':p.ndl>99?'':'límite '+n0(p.ndl)+' min';
+  plot('pd',s,{k:'depth',name:'Profundidad',h:210,min:0,max:Math.max(6,d.maxDepth*1.06),flip:true,ceil:true,say:p=>`<b>${n1(p.depth)} m</b> · ${mmss(p.t)} · ${n1(p.temp)} °C${lim(p)?' · '+lim(p):''}`});
+  const T=s.map(p=>p.temp),a=Math.min(...T),b=Math.max(...T),pad=Math.max(1,(4-(b-a))/2);
+  plot('pt',s,{k:'temp',name:'Temperatura',h:120,min:a-pad,max:b+pad,say:p=>`<b>${n1(p.temp)} °C</b> · ${mmss(p.t)} · ${n1(p.depth)} m`});
 }
 
-// ── SVG traza de ruta ─────────────────────────────────────────
-function svgRoute(dive) {
-  var s=(dive.samples||[]).filter(function(p){return p.heading>=0;});
-  if(!s.length) return '<div class="empty">Sin brújula</div>';
-  var W=320,H=220,pts=[],px=0,py=0;
-  pts.push([0,0]);
-  for(var i=1;i<s.length;i++){
-    var dt=s[i].t-s[i-1].t,step=dt*12,rad=(s[i].heading-90)*Math.PI/180;
-    px+=step*Math.cos(rad);py+=step*Math.sin(rad);pts.push([px,py]);
-  }
-  var xs=pts.map(function(p){return p[0];}),ys=pts.map(function(p){return p[1];});
-  var minX=Math.min.apply(null,xs),maxX=Math.max.apply(null,xs);
-  var minY=Math.min.apply(null,ys),maxY=Math.max.apply(null,ys);
-  var pad=26,spanX=Math.max(maxX-minX,1),spanY=Math.max(maxY-minY,1);
-  var sc=Math.min((W-pad*2)/spanX,(H-pad*2)/spanY);
-  var oX=(W-spanX*sc)/2,oY=(H-spanY*sc)/2;
-  function tx(p){return (oX+(p[0]-minX)*sc).toFixed(1);}
-  function ty(p){return (oY+(p[1]-minY)*sc).toFixed(1);}
-  var poly=pts.map(function(p){return tx(p)+','+ty(p);}).join(' ');
-  var grid='';
-  [.25,.5,.75].forEach(function(f){
-    grid+='<line x1="'+(W*f)+'" y1="0" x2="'+(W*f)+'" y2="'+H+'" stroke="#1a3348" stroke-width="1" stroke-dasharray="2 6" opacity=".6"/>'+
-          '<line x1="0" y1="'+(H*f)+'" x2="'+W+'" y2="'+(H*f)+'" stroke="#1a3348" stroke-width="1" stroke-dasharray="2 6" opacity=".6"/>';
-  });
-  return '<svg viewBox="0 0 '+W+' '+H+'" width="100%" style="display:block">'+
-    grid+
-    '<g transform="translate('+(W-24)+',22)">'+
-    '<line x1="0" y1="8" x2="0" y2="-8" stroke="#90a8ba" stroke-width="1.4"/>'+
-    '<path d="M0,-11 L3,-5 L-3,-5 Z" fill="#f4a948"/>'+
-    '<text x="0" y="-14" text-anchor="middle" font-size="11" font-family="sans-serif" font-weight="700" fill="#90a8ba">N</text>'+
-    '</g>'+
-    '<polyline points="'+poly+'" fill="none" stroke="#f4a948" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>'+
-    '<circle cx="'+tx(pts[0])+'" cy="'+ty(pts[0])+'" r="5" fill="#54d691" stroke="#0e2030" stroke-width="2"/>'+
-    '<circle cx="'+tx(pts[pts.length-1])+'" cy="'+ty(pts[pts.length-1])+'" r="5" fill="#ff8a5c" stroke="#0e2030" stroke-width="2"/>'+
-    '</svg>';
+function gear(){
+  const t=S.st;let h=bar('Equipo')+head('Equipo');
+  if(!t)return h+`<div class="cards">${notes(t)}</div>`+(S.off<2?'<div class="group ghost" style="height:300px"></div>':'');
+  const cal=t.offset.some(v=>v!==0);
+  const no=notes(t);
+  return h+(no?`<div class="cards" style="margin-bottom:12px">${no}</div>`:'')+'<div class="group">'+
+    row('depth','gauge','Sensor de presión',t.sim?'No está':t.sensor?n0(t.surface*1000)+' mbar':'No responde',{cls:t.sensor?'':t.sim?'warn':'bad'})+
+    row('nav','nav','Brújula',t.heading<0?'No está':cal?n0(t.heading)+'°':'Sin calibrar',{href:'#/brujula',cls:t.heading<0||!cal?'warn':''})+
+    row('sys','card','Tarjeta',t.sd?'Lista':'No está',{cls:t.sd?'':'warn'})+
+    (t.battery>=0?row('sys','bat','Batería',t.battery+' %',{cls:t.battery<=15?'bad':''}):'')+
+    row('sys','clock','Hora',t.clock?hour(new Date()):'Sin hora',{cls:t.clock?'':'warn'})+
+    row('temp','temp','Temperatura',n1(t.temp)+' °C')+'</div>'+
+    (t.residual||t.fly>0||t.cns>=1?`<div class="group" style="margin-top:12px">${row('n2','zero','Empezar de cero','',{act:'zero',sub:'Nitrógeno, oxígeno y espera para volar'})}</div>`:'');
 }
 
-// ── SVG esfera de calibración ─────────────────────────────────
-function svgSphere(cov,hdg,phase) {
-  var SZ=220,cx=SZ/2,cy=SZ/2,R=SZ/2-18,sectors='';
-  for(var i=0;i<24;i++){
-    var a1=(-90+i*15)*Math.PI/180,a2=(-90+(i+1)*15)*Math.PI/180;
-    var ri=R-13,ro=R-1;
-    var x1=cx+ri*Math.cos(a1),y1=cy+ri*Math.sin(a1);
-    var x2=cx+ro*Math.cos(a1),y2=cy+ro*Math.sin(a1);
-    var x3=cx+ro*Math.cos(a2),y3=cy+ro*Math.sin(a2);
-    var x4=cx+ri*Math.cos(a2),y4=cy+ri*Math.sin(a2);
-    var f=cov[i]>0.5;
-    sectors+='<path d="M'+x1.toFixed(1)+','+y1.toFixed(1)+' L'+x2.toFixed(1)+','+y2.toFixed(1)+
-      ' A'+ro+','+ro+' 0 0,1 '+x3.toFixed(1)+','+y3.toFixed(1)+
-      ' L'+x4.toFixed(1)+','+y4.toFixed(1)+' A'+ri+','+ri+' 0 0,0 '+x1.toFixed(1)+','+y1.toFixed(1)+' Z"'+
-      ' fill="'+(f?'#f4a948':'#1c3a50')+'" opacity="'+(f?'.9':'.4')+'"/>';
-  }
-  var cards='';
-  [['N',0],['E',90],['S',180],['O',270]].forEach(function(c){
-    var rad=(c[1]-90)*Math.PI/180,rr=R*.62-14;
-    cards+='<text x="'+(cx+rr*Math.cos(rad)).toFixed(1)+'" y="'+(cy+rr*Math.sin(rad)+4).toFixed(1)+
-      '" text-anchor="middle" font-size="12" font-weight="700" font-family="sans-serif" fill="'+
-      (c[0]==='N'?'#f4a948':'#5e788b')+'">'+c[0]+'</text>';
-  });
-  var needle='';
-  if(phase==='running'){
-    var nr=(hdg-90)*Math.PI/180;
-    var nx=(cx+R*.5*Math.cos(nr)).toFixed(1),ny=(cy+R*.5*Math.sin(nr)).toFixed(1);
-    needle='<line x1="'+cx+'" y1="'+cy+'" x2="'+nx+'" y2="'+ny+
-      '" stroke="#f4a948" stroke-width="2.6" stroke-linecap="round"/>'+
-      '<circle cx="'+nx+'" cy="'+ny+'" r="4" fill="#f4a948"/>';
-  }
-  return '<svg viewBox="0 0 '+SZ+' '+SZ+'" width="220" height="220" style="display:block">'+
-    '<circle cx="'+cx+'" cy="'+cy+'" r="'+R+'" fill="none" stroke="#1a3348" stroke-width="1"/>'+
-    '<circle cx="'+cx+'" cy="'+cy+'" r="'+(R*.62).toFixed(1)+'" fill="none" stroke="#1a3348" stroke-width="1" stroke-dasharray="2 5"/>'+
-    '<ellipse cx="'+cx+'" cy="'+cy+'" rx="'+R+'" ry="'+(R*.42).toFixed(1)+'" fill="none" stroke="#1a3348" stroke-width="1" stroke-dasharray="2 5"/>'+
-    '<ellipse cx="'+cx+'" cy="'+cy+'" rx="'+(R*.42).toFixed(1)+'" ry="'+R+'" fill="none" stroke="#1a3348" stroke-width="1" stroke-dasharray="2 5"/>'+
-    sectors+cards+needle+
-    '<circle cx="'+cx+'" cy="'+cy+'" r="3.5" fill="#90a8ba"/>'+
-    '</svg>';
+function compass(){
+  const t=S.st,k=S.cal,cal=t&&t.offset.some(v=>v!==0),none=t&&t.heading<0;
+  let c;
+  if(none)c=note('orange','warn','La brújula no está conectada');
+  else c=`<div class="card wide lit" ${C('nav')} style="align-items:center"><div id="dial" style="width:100%">${calDial()}</div>`+
+    (k?`<div class="line dim" style="text-align:center;margin:10px 0 14px">Gíralo en todas las direcciones, dibujando un ocho</div><button class="btn second" data-do="calstop">Cancelar</button>`
+      :`<div style="height:14px"></div><button class="btn" data-do="calgo">${cal?'Calibrar otra vez':'Calibrar'}</button>${cal?'<button class="link" data-do="calzero">Quitar la calibración</button>':''}`)+'</div>';
+  return bar('Brújula','#/equipo')+head('Brújula',none?'':k?'Calibrando':cal?'Calibrada':'Sin calibrar')+`<div class="cards">${c}</div>`;
+}
+function calDial(){
+  const k=S.cal,hd=k?k.h:S.st?Math.max(0,S.st.heading):0;
+  let g='';
+  for(let i=0;i<24;i++){const f=k?k.c[i]>=3:false;g+=`<path d="${wedge(i*15,66,76)}" fill="var(--c)" opacity="${k?(f?1:.18):.18}"/>`;}
+  if(!k)g+=`<path d="M100 100L${polar(58,hd)}" stroke="var(--c)" stroke-width="3" stroke-linecap="round"/><circle cx="100" cy="100" r="5" fill="var(--c)"/>`;
+  else g+=`<text x="100" y="112" text-anchor="middle" style="font-size:36px;font-weight:700;fill:var(--label)">${Math.round(k.c.filter(v=>v>=3).length/24*100)} %</text>`;
+  return dial(g);
 }
 
-// ── helper métrica ────────────────────────────────────────────
-function mEl(lbl,val,unit,cls) {
-  return '<div class="metric'+(cls?' '+cls:'')+'">' +
-    '<div class="metric-lbl">'+lbl+'</div>'+
-    '<div class="metric-val">'+val+'</div>'+
-    (unit?'<div class="metric-unit">'+unit+'</div>':'')+
-    '</div>';
+// ── navegación ──
+const path=()=>location.hash.replace(/^#\/?/,'').split('/');
+function render(nav){
+  const [p,id]=path(),app=$('#app');
+  app.innerHTML=p==='inmersiones'?list():p==='inmersion'?detail(+id):p==='equipo'?gear():p==='brujula'?compass():home();
+  app.classList.toggle('nav',!!nav);
+  const on=p==='inmersiones'||p==='inmersion'?1:p==='equipo'||p==='brujula'?2:0;
+  $('#tabs').innerHTML=[['','home','Resumen'],['inmersiones','dive','Inmersiones'],['equipo','gear','Equipo']].map((t,i)=>
+    `<a href="#/${t[0]}" class="${i===on?'on':''}"><span>${ic(t[1])}</span>${t[2]}</a>`).join('');
+  if(p==='inmersion')draw(+id);
+  solid();
 }
+const solid=()=>{const b=$('#bar');if(b)b.classList.toggle('solid',scrollY>40);};
+const pos={};let was=location.hash;
+addEventListener('scroll',solid,{passive:true});
+addEventListener('resize',()=>{if(path()[0]==='inmersion')render();});
+addEventListener('hashchange',()=>{
+  if(S.cal&&path()[0]!=='brujula')calEnd(false);
+  pos[was]=lastY;was=location.hash;close();render(true);
+  scrollTo(0,path()[0]==='inmersion'?0:pos[was]||0);
+});
+let lastY=0;addEventListener('scroll',()=>{lastY=scrollY;},{passive:true});
 
-// ── pantalla resumen ──────────────────────────────────────────
-function buildSummary() {
-  if(S.dives===null) return '<div class="scr-pad fade-up"><div class="spinner"></div></div>';
-  if(!S.dives.length) return '<div class="scr-pad fade-up"><div class="empty">' +
-    '<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#e9f1f7" stroke-width="1.5" style="opacity:.3;margin-bottom:14px">' +
-    '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>'+
-    '<p style="font-size:15px;font-weight:600">Sin inmersiones</p>'+
-    '</div>'+buildStatus()+'</div>';
-  var d=S.dives.filter(function(x){return !x.sim;}),n=d.length,totMin=0,maxDep=0,sumDep=0;
-  if(!n) return '<div class="scr-pad fade-up">'+buildStatus()+'</div>';
-  for(var i=0;i<n;i++){totMin+=d[i].durationMin;maxDep=Math.max(maxDep,d[i].maxDepth);sumDep+=d[i].avgDepth;}
-  var last=d[n-1];
-  return '<div class="scr-pad fade-up">'+
-    '<p class="sec-title">Resumen</p>'+
-    '<div class="metrics m2" style="margin-bottom:8px">'+mEl('Inmersiones',n,'total','acc')+mEl('Tiempo total',fmtDur(totMin),'','')+'</div>'+
-    '<div class="metrics m2" style="margin-bottom:14px">'+
-    mEl('Prof. máx.',maxDep.toFixed(1),'m','acc')+
-    mEl('Prof. media',(sumDep/n).toFixed(1),'m','')+'</div>'+
-    '<p class="sec-title">Última inmersión &middot; '+fmtDate(last.startTime)+'</p>'+
-    '<div class="panel" style="margin-bottom:12px;padding:10px 12px">'+
-    '<div style="margin-bottom:8px">'+svgMini(last.mini,420,52)+'</div>'+
-    '<div class="metrics m3" style="margin-bottom:0">'+
-    mEl('Prof.',last.maxDepth.toFixed(1),'m','acc')+
-    mEl('Dur.',fmtDur(last.durationMin),'','')+
-    mEl('Temp.',last.tempMin.toFixed(1),'°C','cool')+'</div></div>'+
-    buildStatus()+'</div>';
-}
+// ── hojas ──
+let sheet=null;
+function open(h){$('#over').innerHTML=`<div class="back" data-do="shut"><div class="sheet" role="dialog" aria-modal="true">${h}</div></div>`;}
+function close(){sheet=null;$('#over').innerHTML='';}
+let tt;
+function toast(m){const o=$('.toast');if(o)o.remove();const e=document.createElement('div');e.className='toast';e.setAttribute('role','status');e.textContent=m;document.body.append(e);clearTimeout(tt);tt=setTimeout(()=>e.remove(),2600);}
 
-// ── estado del equipo ─────────────────────────────────────────
-function stRow(ok,lbl,val) {
-  return '<div class="st-row"><div class="sdot '+(ok?'sdot-ok':'sdot-warn')+'"></div>'+lbl+'<b>'+val+'</b></div>';
+function gasSheet(first){
+  const g=sheet,mod=Math.floor((1.4/(g.o2/100)-S.st.surface)/.1005182);
+  const h=`<h2>Próxima inmersión</h2><div class="seg ${g.nx?'b':''}"><i></i><button data-do="air">Aire</button><button data-do="nx">Nitrox</button></div>`+
+    (g.nx?`<div class="pick"><button class="ib" data-do="less" aria-label="Menos" ${g.o2<=22?'disabled':''}>${ic('minus')}</button><div class="value">${g.o2}<small>% O₂</small></div><button class="ib" data-do="more" aria-label="Más" ${g.o2>=40?'disabled':''}>${ic('plus')}</button></div>`:'')+
+    (g.nx?`${tile('Profundidad máxima',mod+'<small>m</small>')}<div class="group"><button class="row ${g.ok?'on':''}" data-do="ok" role="checkbox" aria-checked="${g.ok}"><div class="main"><div class="title">He analizado la botella</div></div><div class="check">${ic('check')}</div></button></div>`:'')+
+    `<button class="btn" data-do="setgas" ${g.nx&&!g.ok?'disabled':''}>Usar ${g.nx?'EAN'+g.o2:'aire'}</button>`;
+  if(first)open(h);else $('.sheet').innerHTML=h;
 }
-function buildStatus() {
-  var t=S.st;
-  if(!t) return '';
-  var h=stRow(t.sensor,'Sensor de presión',t.sim?'No está: simulación':t.sensor?Math.round(t.surface*1000)+' mbar':'No responde')+
-    stRow(t.heading>=0,'Brújula',t.heading>=0?Math.round(t.heading)+'°':'No está')+
-    stRow(t.sd,'Tarjeta',t.sd?'Lista':'No está');
-  if(t.battery>=0) h+=stRow(t.battery>15,'Batería',t.battery+' %');
-  if(t.leak) h+=stRow(false,'Agua dentro','Sécalo');
-  h+=stRow(t.clock,'Hora',t.clock?'En hora':'Sin hora');
-  if(!t.sim) h+=stRow(!t.gapUnknown,'Nitrógeno',t.gapUnknown?'Sin descontar superficie':t.residual?'Queda de antes':'Limpio');
-  return '<p class="sec-title">Equipo</p><div class="panel" style="margin-bottom:12px">'+h+'</div>'+
-    (t.gapUnknown?'<button class="btn-ghost" data-action="clearN2">No buceo desde hace más de 48 h</button>':'');
+function editSheet(){
+  const d=S.dives.find(x=>x.id===+path()[1]);sheet={id:d.id};
+  open(`<h2>Editar</h2><label class="field">Lugar<input id="ed-loc" maxlength="60" placeholder="La Herradura" value="${esc(d.location)}"></label>`+
+    `<label class="field">Entrada al agua<input id="ed-time" type="datetime-local" value="${esc(d.startTime)}"></label><button class="btn" data-do="save">Guardar</button>`);
 }
+const ask=(t,p,b,a)=>{sheet={};open(`<h2>${t}</h2><p>${p}</p><button class="btn danger" data-do="${a}">${b}</button><button class="btn second" data-do="shut">Cancelar</button>`);};
 
-function tags(dv) {
-  return (dv.sim?'<span class="tag sim">Simulada</span>':'')+(dv.hasDeco?'<span class="tag">Deco</span>':'');
+// ── aparato ──
+const post=u=>fetch(u,{method:'POST'}).then(r=>r.json()).then(r=>{if(!r.ok)throw 0;return r;});
+const get=u=>fetch(u).then(r=>r.json());
+const quiet=()=>!S.cal&&['','equipo','brujula'].includes(path()[0]);
+function status(){
+  return get('/status').then(t=>{S.st=t;S.off=0;}).catch(()=>{S.off++;}).then(()=>{if(quiet())render();});
 }
-
-// ── pantalla lista ────────────────────────────────────────────
-function buildList() {
-  if(S.dives===null) return '<div class="scr-pad fade-up"><div class="spinner"></div></div>';
-  if(!S.dives.length) return '<div class="scr-pad fade-up"><div class="empty">'+
-    '<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#e9f1f7" stroke-width="1.5" style="opacity:.3;margin-bottom:14px">'+
-    '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>'+
-    '<p style="font-size:15px;font-weight:600;margin-bottom:6px">Sin bitácora</p>'+
-    '<p style="font-size:13px">Las inmersiones aparecerán aquí.</p></div></div>';
-  var d=S.dives,cards='',dated=d.filter(function(x){return !x.sim&&x.startTime;}).length;
-  for(var i=d.length-1;i>=0;i--){
-    var dv=d[i];
-    cards+='<div class="dive-card" data-action="sel" data-id="'+i+'">'+
-      '<div style="flex-shrink:0">'+svgMini(dv.mini,80,32)+'</div>'+
-      '<div style="min-width:0;flex:1">'+
-      '<div class="card-date">'+fmtDate(dv.startTime)+(dv.location?' &middot; '+esc(dv.location):'')+tags(dv)+'</div>'+
-      '<div class="card-depth">'+((dv.maxDepth||0).toFixed(1))+' m</div>'+
-      '<div class="card-dur">'+fmtDur(dv.durationMin)+' · '+((dv.tempMin||0).toFixed(1))+'°C</div>'+
-      '</div>'+
-      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#5e788b" stroke-width="2.5" stroke-linecap="round">'+
-      '<path d="M9 18l6-6-6-6"/></svg></div>';
-  }
-  return '<div class="scr-pad fade-up" style="padding-left:0;padding-right:0">'+
-    '<div style="padding:0 14px 10px"><p class="sec-title">'+d.length+(d.length===1?' inmersión':' inmersiones')+'</p></div>'+
-    '<div class="panel" style="margin:0 14px 14px">'+cards+'</div>'+
-    (dated?'<div style="margin:0 14px 24px"><a class="btn-ghost" href="/api/uddf">Exportar '+(dated===d.length?'todas':dated+' con fecha')+' (UDDF)</a></div>':'')+'</div>';
-}
-
-// ── pantalla detalle ──────────────────────────────────────────
-function buildDetail() {
-  var dv=S.dives&&S.dives[S.sel];
-  if(!dv) return buildList();
-  var tns=['Perfil','Rumbo','Ruta'];
-  var tbBtns=tns.map(function(t,i){
-    return '<button class="det-tab'+(S.detTab===i?' active':'')+'" data-action="dtab" data-id="'+i+'">'+t+'</button>';
-  }).join('');
-  var chart='';
-  if(!dv.samples) chart='<div class="chart-box"><div class="spinner"></div></div>';
-  else if(S.detTab===0) chart='<div class="chart-box">'+svgDepth(dv)+'</div>';
-  else if(S.detTab===1) chart='<div class="chart-box" style="display:flex;justify-content:center">'+svgCompass(dv)+'</div>';
-  else chart='<div class="chart-box">'+svgRoute(dv)+'</div>';
-  var locVal=esc(dv.location),tsVal=esc(dv.startTime);
-  var editPanel=
-    '<div class="panel" style="padding:14px 16px;margin-bottom:12px">'+
-    '<p class="sec-title" style="margin-bottom:10px">Editar inmersión</p>'+
-    '<label style="font-size:11px;color:var(--dim);display:block;margin-bottom:4px;font-weight:600;letter-spacing:.6px;text-transform:uppercase">Lugar</label>'+
-    '<input id="ed-loc" type="text" placeholder="La Herradura" value="'+locVal+'"'+
-    ' style="width:100%;background:var(--pb);border:1px solid var(--grid);border-radius:8px;'+
-    'padding:10px 12px;color:var(--txt);font-size:14px;margin-bottom:10px;-webkit-appearance:none"/>'+
-    '<label style="font-size:11px;color:var(--dim);display:block;margin-bottom:4px;font-weight:600;letter-spacing:.6px;text-transform:uppercase">Hora de inicio</label>'+
-    '<input id="ed-time" type="datetime-local" value="'+tsVal+'"'+
-    ' style="width:100%;background:var(--pb);border:1px solid var(--grid);border-radius:8px;'+
-    'padding:10px 12px;color:var(--txt);font-size:14px;margin-bottom:12px;-webkit-appearance:none"/>'+
-    '<button class="btn-acc" data-action="saveMeta" data-id="'+S.sel+'">Guardar</button>'+
-    '</div>';
-  return '<div class="scr-pad fade-up">'+
-    '<button class="back-btn" data-action="back">'+
-    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">'+
-    '<path d="M15 18l-6-6 6-6"/></svg>Bitácora</button>'+
-    '<p class="sec-title">'+fmtDT(dv.startTime)+(dv.location?' &middot; '+esc(dv.location):'')+tags(dv)+'</p>'+
-    '<div class="metrics m4" style="margin-bottom:8px">'+
-    mEl('Prof. máx.',(dv.maxDepth||0).toFixed(1),'m','acc')+
-    mEl('Duración',fmtDur(dv.durationMin),'','')+
-    mEl('Temp. mín.',(dv.tempMin||0).toFixed(1),'°C','cool')+
-    mEl('Prof. media',(dv.avgDepth||0).toFixed(1),'m','')+'</div>'+
-    '<div class="metrics m3" style="margin-bottom:14px">'+
-    mEl('Subida máx.',Math.round(dv.maxAscent||0),'m/min',dv.maxAscent>12?'acc':'')+
-    mEl('Parada seg.',dv.safetyStop===null?'—':dv.safetyStop?'Hecha':'No',dv.safetyStop===null?'':'3 min','')+
-    mEl('Rumbo med.',dv.avgHeading>=0?Math.round(dv.avgHeading)+'°':'—','','')+'</div>'+
-    editPanel+
-    '<p class="sec-title">Gráficos</p>'+
-    '<div class="panel" style="margin-bottom:12px">'+
-    '<div style="padding:10px 10px 0"><div class="det-tabs">'+tbBtns+'</div></div>'+
-    chart+'</div>'+(dv.startTime?'<a class="btn-ghost" style="margin-bottom:24px" href="/api/uddf?id='+dv.id+'">Exportar (UDDF)</a>':'')+'</div>';
-}
-
-// ── pantalla calibración ──────────────────────────────────────
-function buildCalibrate() {
-  var cal=S.cal;
-  var savedPanel='';
-  if(cal.saved){
-    var q=cal.saved.quality||0,c2=2*Math.PI*18;
-    savedPanel='<div class="panel" style="padding:14px 16px;margin-bottom:10px">'+
-      '<p class="sec-title">Estado de la brújula</p>'+
-      '<div style="display:flex;align-items:center;gap:14px">'+
-      '<svg width="46" height="46" viewBox="0 0 46 46">'+
-      '<circle cx="23" cy="23" r="18" fill="none" stroke="#1c3a50" stroke-width="4"/>'+
-      '<circle cx="23" cy="23" r="18" fill="none" stroke="#54d691" stroke-width="4" stroke-linecap="round"'+
-      ' stroke-dasharray="'+c2.toFixed(1)+'" stroke-dashoffset="'+(c2*(1-q/100)).toFixed(1)+'" transform="rotate(-90 23 23)"/>'+
-      '<text x="23" y="27" text-anchor="middle" font-size="13" font-weight="700" font-family="monospace" fill="#e9f1f7">✓</text>'+
-      '</svg>'+
-      '<div style="min-width:0;flex:1">'+
-      '<div style="font-size:15px;font-weight:700;color:#e9f1f7">Calibrada</div>'+
-      '<div style="font-size:11px;color:#90a8ba;font-family:monospace;margin-top:2px">'+fmtDT(cal.saved.date)+'</div></div>'+
-      '<div style="text-align:right">'+
-      '<div style="font-size:9.5px;letter-spacing:1px;text-transform:uppercase;color:#5e788b;font-weight:600">Calidad</div>'+
-      '<div style="font-size:22px;font-weight:700;font-family:monospace;color:#f4a948">'+q+'%</div></div>'+
-      '</div></div>';
-  } else {
-    savedPanel='<div class="panel" style="padding:14px 16px;margin-bottom:10px">'+
-      '<p class="sec-title">Estado de la brújula</p>'+
-      '<div style="display:flex;align-items:center;gap:12px">'+
-      '<span style="width:9px;height:9px;border-radius:50%;background:#ff8a5c;animation:pulse 1.4s infinite;flex-shrink:0;display:inline-block"></span>'+
-      '<span style="font-size:14px;color:#90a8ba">Sin calibrar — recomendado antes de bucear</span>'+
-      '</div></div>';
-  }
-  var sphereInfo='';
-  if(cal.phase==='idle'){
-    sphereInfo='<div style="font-size:13.5px;color:#90a8ba;max-width:240px;line-height:1.5;text-align:center;margin-top:6px">'+
-      'Pulsa <b style="color:#e9f1f7">Iniciar</b> y gira el ordenador describiendo un ocho hasta completar la esfera.</div>';
-  } else if(cal.phase==='running'){
-    sphereInfo='<div class="cal-stats" id="cal-stats">'+
-      '<div class="cal-stat"><div class="cal-stat-lbl">Rumbo</div><div class="cal-stat-val" id="cs-hdg">'+Math.round(cal.hdg)+'°</div></div>'+
-      '<div class="cal-stat"><div class="cal-stat-lbl">Cobertura</div><div class="cal-stat-val a" id="cs-prog">'+cal.prog+'%</div></div>'+
-      '<div class="cal-stat"><div class="cal-stat-lbl">Calidad</div><div class="cal-stat-val" id="cs-qual">'+cal.qual+'%</div></div>'+
-      '</div>';
-  } else {
-    sphereInfo='<div style="margin-top:6px"><div class="done-badge">'+
-      '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#54d691" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>'+
-      'Calibración completada</div></div>';
-  }
-  var progBar=cal.phase==='running'?
-    '<div class="prog-wrap"><div class="prog-bar" id="cal-pb" style="width:'+cal.prog+'%"></div></div>':'';
-  var offPanel=cal.phase==='done'?
-    '<div class="panel" style="padding:14px 16px;margin-bottom:10px">'+
-    '<p class="sec-title">Compensación hard-iron</p>'+
-    '<div style="display:flex;justify-content:space-around">'+
-    '<div class="cal-stat"><div class="cal-stat-lbl">Offset X</div><div class="cal-stat-val">'+cal.off.x+'</div>'+
-    '<div style="font-size:10px;color:#90a8ba;font-family:monospace">µT</div></div>'+
-    '<div class="cal-stat"><div class="cal-stat-lbl">Offset Y</div><div class="cal-stat-val">'+cal.off.y+'</div>'+
-    '<div style="font-size:10px;color:#90a8ba;font-family:monospace">µT</div></div>'+
-    '<div class="cal-stat"><div class="cal-stat-lbl">Offset Z</div><div class="cal-stat-val">'+cal.off.z+'</div>'+
-    '<div style="font-size:10px;color:#90a8ba;font-family:monospace">µT</div></div>'+
-    '<div class="cal-stat"><div class="cal-stat-lbl">Calidad</div><div class="cal-stat-val a">'+cal.qual+'%</div></div>'+
-    '</div></div>':'';
-  var btns='';
-  if(cal.phase==='running'){
-    btns='<button class="btn-ghost" data-action="calCancel">Cancelar</button>';
-  } else if(cal.phase==='done'){
-    btns='<div class="btn-row"><button class="btn-acc" data-action="calStart">Recalibrar</button>'+
-      '<button class="btn-ghost" data-action="calReset">Resetear</button></div>';
-  } else {
-    btns='<div class="btn-row"><button class="btn-acc" data-action="calStart">Iniciar calibración</button>'+
-      (cal.saved?'<button class="btn-ghost" data-action="calReset">Resetear</button>':'')+
-      '</div>';
-  }
-  return '<div class="scr-pad fade-up">'+savedPanel+
-    '<div class="panel" style="padding:16px;margin-bottom:10px">'+
-    '<div style="display:flex;flex-direction:column;align-items:center">'+
-    '<div id="cal-sphere">'+svgSphere(cal.cov,cal.hdg,cal.phase)+'</div>'+
-    sphereInfo+'</div></div>'+
-    progBar+offPanel+btns+'</div>';
-}
-
-// ── cabecera y tabs ───────────────────────────────────────────
-function buildHeader() {
-  var titles=['Resumen','Bitácora','Calibración'];
-  var title=titles[S.tab];
-  if(S.tab===1&&S.sel>=0) title='Inmersión';
-  var badge='';
-  if(S.cal.phase==='running') badge='<span class="hdr-badge">Calibrando…</span>';
-  else if(!S.cal.saved) badge='<span class="hdr-badge warn">Sin cal.</span>';
-  return '<div class="hdr"><div>'+
-    '<div class="hdr-title">'+title+'</div>'+
-    '<div class="hdr-sub">192.168.4.1</div>'+
-    '</div>'+badge+'</div>';
-}
-
-function buildTabBar() {
-  var icons=[
-    '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
-    '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
-    '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>'
-  ];
-  var labels=['Resumen','Bitácora','Calibrar'];
-  var btns=icons.map(function(ic,i){
-    return '<button class="tab-btn'+(S.tab===i?' active':'')+'" data-action="tab" data-id="'+i+'">'+
-      '<svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+ic+'</svg>'+
-      labels[i]+'</button>';
-  }).join('');
-  return '<div class="tabbar">'+btns+'</div>';
-}
-
-// ── render ────────────────────────────────────────────────────
-function render() {
-  document.getElementById('hdr').innerHTML=buildHeader();
-  document.getElementById('tabbar').innerHTML=buildTabBar();
-  var html='';
-  if(S.tab===0) html=buildSummary();
-  else if(S.tab===1) html=S.sel>=0?buildDetail():buildList();
-  else html=buildCalibrate();
-  document.getElementById('screen').innerHTML=html;
-}
-
-// ── calibración (API ESP32) ───────────────────────────────────
-function calStart() {
-  S.cal.phase='running';S.cal.prog=0;S.cal.qual=0;
-  S.cal.cov=new Array(24).fill(0);
-  render();
-  fetch('/start').catch(function(){});
-  _calTimer=setInterval(calPoll,400);
-}
-function calPoll() {
-  fetch('/status').then(function(r){return r.json();}).then(function(data){
-    var hdg=data.heading||0;
-    S.cal.hdg=hdg;
-    var sec=Math.floor(((hdg%360)+360)%360/15)%24;
-    S.cal.cov[sec]=Math.min(1,S.cal.cov[sec]+0.18);
-    var cov=0;for(var i=0;i<24;i++)if(S.cal.cov[i]>0.5)cov++;
-    var pct=Math.min(100,Math.round((cov/24)*100));
-    S.cal.prog=pct;S.cal.qual=Math.min(99,Math.round(pct*0.95));
-    var sp=document.getElementById('cal-sphere');
-    if(sp)sp.innerHTML=svgSphere(S.cal.cov,hdg,'running');
-    var eh=document.getElementById('cs-hdg');if(eh)eh.textContent=Math.round(hdg)+'°';
-    var ep=document.getElementById('cs-prog');if(ep)ep.textContent=pct+'%';
-    var eq=document.getElementById('cs-qual');if(eq)eq.textContent=S.cal.qual+'%';
-    var pb=document.getElementById('cal-pb');if(pb)pb.style.width=pct+'%';
-    if(pct>=90)calStop();
-  }).catch(function(){});
-}
-function calStop() {
-  clearInterval(_calTimer);_calTimer=null;
-  fetch('/stop').then(function(r){return r.json();}).then(function(data){
-    var res={quality:Math.max(S.cal.qual||88,88),offsets:data.offset||{x:0,y:0,z:0},date:new Date().toISOString()};
-    S.cal.off=res.offsets;S.cal.qual=res.quality;S.cal.phase='done';S.cal.saved=res;
-    try{localStorage.setItem('dc_cal',JSON.stringify(res));}catch(e){}
-    render();
-  }).catch(function(){
-    S.cal.phase='done';
-    S.cal.saved={quality:S.cal.qual||88,offsets:S.cal.off,date:new Date().toISOString()};
-    try{localStorage.setItem('dc_cal',JSON.stringify(S.cal.saved));}catch(e){}
-    render();
-  });
-}
-function calCancel() {
-  clearInterval(_calTimer);_calTimer=null;
-  fetch('/stop').catch(function(){});
-  S.cal.phase='idle';S.cal.prog=0;S.cal.qual=0;S.cal.cov=new Array(24).fill(0);
-  render();
-}
-function calReset() {
-  fetch('/reset').catch(function(){});
-  S.cal.saved=null;S.cal.phase='idle';S.cal.prog=0;S.cal.cov=new Array(24).fill(0);
-  try{localStorage.removeItem('dc_cal');}catch(e){}
-  render();
-}
-
-// ── guardar metadatos de sesión ───────────────────────────────
-function saveMeta(idx) {
-  var dv=S.dives&&S.dives[idx];
-  if(!dv) return;
-  var locEl=document.getElementById('ed-loc');
-  var timEl=document.getElementById('ed-time');
-  if(!locEl||!timEl) return;
-  var params='id='+dv.id+'&location='+encodeURIComponent(locEl.value)+'&starttime='+encodeURIComponent(timEl.value);
-  var btn=document.querySelector('[data-action="saveMeta"]');
-  if(btn){btn.textContent='Guardando…';btn.disabled=true;}
-  fetch('/api/meta?'+params,{method:'POST'})
-    .then(function(r){return r.json();})
-    .then(function(d){
-      if(d.ok){
-        dv.location=locEl.value;
-        dv.startTime=timEl.value;
-        render();
-      } else {
-        if(btn){btn.textContent='Error';btn.disabled=false;}
-      }
-    })
-    .catch(function(){if(btn){btn.textContent='Error';btn.disabled=false;}});
-}
-
-// ── carga de datos ────────────────────────────────────────────
-function loadDives() {
-  return fetch('/api/dives').then(function(r){return r.json();}).then(function(data){
-    S.dives=(data.dives||[]).sort(function(a,b){return a.id-b.id;});render();
-  }).catch(function(){S.dives=[];render();});
-}
-function loadSamples(i) {
-  var dv=S.dives[i];
-  if(!dv||dv.samples) return;
-  fetch('/api/dive?id='+dv.id).then(function(r){return r.json();}).then(function(d){
-    dv.samples=d.samples||[];if(S.sel===i)render();
-  }).catch(function(){dv.samples=[];if(S.sel===i)render();});
-}
-function loadStatus() {
-  return fetch('/status').then(function(r){return r.json();}).then(function(t){
-    S.st=t;if(S.tab===0)render();
-  }).catch(function(){});
+function dives(){return get('/api/dives').then(r=>{S.dives=(r.dives||[]).sort((a,b)=>a.id-b.id);}).catch(()=>{S.dives=S.dives||[];}).then(()=>{if(!S.cal)render();});}
+function samples(d){
+  if(d.busy)return;d.busy=true;
+  get('/api/dive?id='+d.id).then(r=>{d.samples=r.samples||[];},()=>{d.samples=[];}).then(()=>{if(+path()[1]===d.id)render();});
 }
 // El aparato no tiene reloj: la hora se la da el móvil cada vez que se abre esta página
-function sendClock() {
-  var n=new Date();
-  return fetch('/api/hora?utc='+Math.floor(n/1000)+'&tz='+(-n.getTimezoneOffset()),{method:'POST'}).catch(function(){});
+function clock(){const n=new Date();return fetch(`/api/hora?utc=${Math.floor(n/1000)}&tz=${-n.getTimezoneOffset()}`,{method:'POST'}).catch(()=>{});}
+
+function calPoll(){
+  get('/status').then(t=>{
+    const k=S.cal;if(!k)return;S.st=t;k.h=t.heading;
+    if(t.heading>=0)k.c[Math.floor(t.heading/15)%24]++;
+    const e=$('#dial');if(e)e.innerHTML=calDial();
+    if(k.c.filter(v=>v>=3).length>=22)calEnd(true);
+  }).catch(()=>{});
 }
-function clearN2(btn) {
-  if(!btn.dataset.sure){btn.dataset.sure=1;btn.textContent='¿Seguro? Toca otra vez';return;}
-  fetch('/api/nitrogeno',{method:'POST'}).then(function(){setTimeout(loadStatus,400);});
+function calEnd(done){
+  if(!S.cal)return;clearInterval(S.cal.t);S.cal=null;
+  fetch(done?'/stop':'/stop?cancel=1').catch(()=>{}).then(status).then(()=>{if(done)toast('Brújula calibrada');});
 }
 
-// ── delegación de eventos ─────────────────────────────────────
-document.addEventListener('click',function(e){
-  var el=e.target.closest('[data-action]');
-  if(!el)return;
-  var a=el.dataset.action,id=parseInt(el.dataset.id||'0');
-  if(a==='tab'){S.tab=id;S.sel=-1;render();if(id===0)loadStatus();}
-  else if(a==='sel'){S.sel=id;S.detTab=0;render();loadSamples(id);}
-  else if(a==='clearN2'){clearN2(el);}
-  else if(a==='back'){S.sel=-1;render();}
-  else if(a==='dtab'){S.detTab=id;render();}
-  else if(a==='saveMeta'){saveMeta(id);}
-  else if(a==='calStart'){calStart();}
-  else if(a==='calCancel'){calCancel();}
-  else if(a==='calReset'){calReset();}
+const DO={
+  gas(){if(S.st.diving)return toast('No se puede cambiar buceando');sheet={nx:S.st.o2>0,o2:S.st.o2||32,ok:false};gasSheet(true);},
+  air(){sheet.nx=false;gasSheet();},nx(){sheet.nx=true;gasSheet();},
+  less(){sheet.o2--;sheet.ok=false;gasSheet();},more(){sheet.o2++;sheet.ok=false;gasSheet();},ok(){sheet.ok=!sheet.ok;gasSheet();},
+  setgas(){const v=sheet.nx?sheet.o2:0;post('/api/gas?o2='+v).then(()=>{close();toast(v?'EAN'+v+' puesto':'Aire puesto');return status();}).catch(()=>toast('No se ha podido cambiar'));},
+  edit:editSheet,
+  save(b){
+    const d=S.dives.find(x=>x.id===sheet.id),l=$('#ed-loc').value.trim(),t=$('#ed-time').value;b.disabled=true;
+    post(`/api/meta?id=${d.id}&location=${encodeURIComponent(l)}&starttime=${encodeURIComponent(t)}`).then(()=>{d.location=l;d.startTime=t;close();render();toast('Guardado');}).catch(()=>{b.disabled=false;toast('No se ha podido guardar');});
+  },
+  clean(){ask('¿Seguro que hace más de 48 h?','Se olvidan el nitrógeno, el oxígeno y la espera para volar.','Sí, empezar de cero','dozero');},
+  zero(){ask('¿Olvidar las inmersiones anteriores?','Solo si hace más de 48 h que no buceas. El registro no se borra.','Empezar de cero','dozero');},
+  dozero(){post('/api/nitrogeno').then(()=>{close();toast('Empezado de cero');setTimeout(status,400);}).catch(()=>toast('No se ha podido'));},
+  seg0(){S.seg=0;render();},seg1(){S.seg=1;render();},
+  calgo(){fetch('/start').then(()=>{S.cal={c:new Array(24).fill(0),h:0,t:setInterval(calPoll,300)};render();}).catch(()=>toast('Sin conexión'));},
+  calstop(){calEnd(false);},
+  calzero(){fetch('/reset').catch(()=>{}).then(status);},
+  shut:close
+};
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-do]');if(!b||b.disabled)return;
+  if(b.dataset.do==='shut'&&b.classList.contains('back')&&e.target!==b)return;
+  DO[b.dataset.do](b);
 });
+addEventListener('keydown',e=>{if(e.key==='Escape')close();});
 
-// ── arranque ──────────────────────────────────────────────────
-render();
-sendClock().then(function(){loadStatus();loadDives();});
+render(true);
+clock().then(()=>{status();dives();});
+setInterval(()=>{if(!document.hidden&&!S.cal)status();},5000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)clock().then(dives);});
 </script>
 </body>
 </html>

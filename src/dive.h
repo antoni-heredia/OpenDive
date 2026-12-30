@@ -16,6 +16,12 @@ static const float SAFETY_TIME_S     = 180.0f;
 static const float SAFETY_TOP_M      = 3.0f;    // la cuenta corre entre estas dos profundidades
 static const float SAFETY_BOTTOM_M   = 6.0f;
 static const float SENSOR_LOST_S     = 3.0f;    // sin lecturas buenas este tiempo → aviso
+static const int   NITROX_MIN        = 22;      // % de oxígeno que se puede elegir
+static const int   NITROX_MAX        = 40;
+static const float PPO2_MAX          = 1.4f;    // bar; marca la profundidad máxima del gas
+static const float PPO2_ALARM        = 1.6f;
+static const float CNS_WARN          = 80.0f;   // % del reloj de oxígeno
+static const float GAS_KEEP_S        = 1800.0f; // tras bucear, el nitrox se olvida pasado este tiempo
 
 inline float depthFrom(float pAmb, float pSurf) {
   float d = (pAmb - pSurf) / DECO_BAR_M;
@@ -79,6 +85,62 @@ public:
   }
 };
 
+// Oxígeno acumulado (reloj CNS), en % del tiempo máximo de la tabla de la NOAA.
+// En superficie baja a la mitad cada 90 minutos.
+class OxygenClock {
+public:
+  float pct = 0.0f;
+
+  static float limitMin(float ppO2) {           // minutos admitidos a esa presión parcial
+    static const float T[][2] = {{0.5f,900},{0.6f,720},{0.7f,570},{0.8f,450},{0.9f,360},{1.0f,300},{1.1f,240},{1.2f,210},
+                                 {1.3f,180},{1.4f,150},{1.5f,120},{1.6f,45},{1.7f,17},{1.8f,6},{2.0f,1}};   // desde 1,7 no es NOAA: extrapolado
+    const int n = sizeof(T) / sizeof(T[0]);
+    if (ppO2 <= T[0][0]) return T[0][1];
+    for (int i = 1; i < n; i++)
+      if (ppO2 <= T[i][0]) return T[i-1][1] + (ppO2 - T[i-1][0]) * (T[i][1] - T[i-1][1]) / (T[i][0] - T[i-1][0]);
+    return T[n-1][1];
+  }
+  void update(float ppO2, float dt_s, bool surface) {
+    if (surface)          pct *= half(dt_s);
+    else if (ppO2 > 0.5f) pct += dt_s / 60.0f / limitMin(ppO2) * 100.0f;
+  }
+  // Como DecoEngine::creditGap: descuenta un rato en superficie que se conoce más tarde
+  void creditGap(float start, float gap_s, float since_s) {
+    pct = fmaxf(0.0f, pct - start * (1.0f - half(gap_s)) * half(since_s));
+  }
+private:
+  static float half(float s) { return expf(-DECO_LN2 * s / 5400.0f); }
+};
+
+// Tiempo hasta poder volar, con las reglas de DAN: 12 h tras una inmersión suelta, 18 h si hay varias
+// (contamos las de las últimas 48 h) y 24 h si hubo descompresión.
+class NoFly {
+public:
+  enum Why : uint8_t { NONE = 0, SINGLE, REPEATED, DECO };
+  double  left_s = 0;                           // lo que falta
+  double  since_s = NEVER;                      // desde que se salió de la última
+  uint8_t why = NONE;
+  static constexpr double NEVER = 1e9;
+
+  void reset() { left_s = 0; since_s = NEVER; why = NONE; }
+  void pass(double s) {
+    left_s -= s; since_s += s;
+    if (left_s <= 0) { left_s = 0; why = NONE; }
+  }
+  // Al terminar una inmersión; surfaced_s = lo que ya lleva fuera del agua
+  void dived(bool deco, double surfaced_s) {
+    uint8_t w = deco ? DECO : since_s < 48 * 3600.0 ? REPEATED : SINGLE;
+    double  s = (w == DECO ? 24 : w == REPEATED ? 18 : 12) * 3600.0 - surfaced_s;
+    if (s > left_s) { left_s = s; why = w; }    // lo que quedara de antes manda si es más
+    since_s = surfaced_s;
+    fresh_ = true;
+  }
+  // Tiempo apagado que se conoce más tarde. Si ya se ha vuelto a bucear, la espera es la de esa inmersión: no se toca
+  void creditGap(double gap_s) { if (!fresh_) pass(gap_s); }
+private:
+  bool fresh_ = false;                          // se ha buceado desde que se encendió
+};
+
 // Una inmersión abierta. Llamar una vez por segundo.
 struct DiveSession {
   bool  active = false;
@@ -111,35 +173,62 @@ struct DiveSession {
 // por dentro integra una vez por segundo.
 class DiveCore {
   float acc_ = 0.0f, accP_ = 0.0f;
+  bool  gasUsed_ = false;                       // el gas elegido ya se ha gastado en una inmersión
 public:
+  Gas             gas = GAS_AIR;                // el elegido; en superficie se respira aire
   DecoEngine      engine;
   SurfacePressure surface;
   DiveSession     session;
   SafetyStop      safety;
   AscentRate      ascent;
+  OxygenClock     oxygen;
+  NoFly           fly;
   DecoResult      deco = DECO_CLEAR;
-  float           depth = 0.0f;
+  float           depth = 0.0f, ppO2 = 0.0f;
+  bool            hadDeco = false;              // en algún momento de esta inmersión
+
+  static int  gasPercent(const Gas& g) { return g.fO2 < 0.215f ? 0 : (int)(g.fO2 * 100.0f + 0.5f); }   // 0 = aire
+  static bool gasValid(int pct)        { return pct == 0 || (pct >= NITROX_MIN && pct <= NITROX_MAX); }
+  bool setGas(int pct) {                        // 0 = aire; buceando no se cambia
+    if (session.active || !gasValid(pct)) return false;
+    gas = pct ? Gas{pct / 100.0f} : GAS_AIR;
+    gasUsed_ = false;
+    return true;
+  }
 
   // lost = el sensor no contesta y pAmb es la última presión buena: se sigue contando a esa profundidad
   void feed(float pAmb, float dt_s, bool lost) {
     depth = depthFrom(pAmb, surface.bar);
     acc_ += dt_s; accP_ += pAmb * dt_s;
     if (acc_ < 1.0f) return;
-    engine.update(accP_ / acc_, acc_, GAS_AIR);
+    const Gas&  in = session.active && depth >= DIVE_END_M ? gas : GAS_AIR;
+    const float p  = accP_ / acc_;
+    ppO2 = in.ppO2(pAmb);
+    engine.update(p, acc_, in);
+    oxygen.update(in.ppO2(p), acc_, !session.active);
+    fly.pass(acc_);
     if (!session.active && !lost) surface.follow(pAmb);
     session.update(depth, acc_);
-    if (session.started) safety.reset();
+    if (session.started) { safety.reset(); hadDeco = false; }
     if (lost) ascent.reset(); else ascent.add(depth, acc_);
-    deco = engine.calculate(pAmb, surface.bar, GAS_AIR);
-    if (session.active && !lost) safety.update(depth, acc_, deco.in_deco);
+    deco = engine.calculate(pAmb, surface.bar, session.active ? gas : GAS_AIR);
+    if (session.active) {
+      if (deco.in_deco) hadDeco = true;
+      if (!lost) safety.update(depth, acc_, deco.in_deco);
+    } else if (session.ended && session.worthKeeping()) {
+      fly.dived(hadDeco, session.surface_s);
+      gasUsed_ = true;
+    } else if (gasUsed_ && fly.since_s > GAS_KEEP_S) { gas = GAS_AIR; gasUsed_ = false; }
     acc_ = accP_ = 0.0f;
   }
   // Seguir la misma inmersión tras un apagón bajo el agua; lost_s = lo que pudo pasar sin contar
   void resume(float pAmb, float time_s, float maxDepth, float lost_s) {
-    engine.update(pAmb, lost_s, GAS_AIR);
+    engine.update(pAmb, lost_s, gas);
+    ppO2 = gas.ppO2(pAmb);
+    oxygen.update(ppO2, lost_s, false);
     session.active = true; session.time_s = time_s + lost_s; session.maxDepth = maxDepth;
     if (maxDepth >= SAFETY_FROM_M) safety.update(maxDepth, 0.0f, false);
-    deco = engine.calculate(pAmb, surface.bar, GAS_AIR);
+    deco = engine.calculate(pAmb, surface.bar, gas);
   }
 };
 
@@ -150,7 +239,10 @@ enum Alert : uint8_t {
   ALERT_LEAK,         // agua dentro de la carcasa
   ALERT_CEILING,      // por encima del techo de descompresión
   ALERT_FAST,         // subida demasiado rápida
+  ALERT_O2_HIGH,      // presión parcial de oxígeno peligrosa
   ALERT_FASTISH,      // subida algo rápida
+  ALERT_O2,           // por debajo de la profundidad máxima del gas
+  ALERT_CNS,          // mucho oxígeno acumulado
   ALERT_DECO,         // hay que parar
   ALERT_SAFETY,       // parada de seguridad
   ALERT_BATTERY,
@@ -159,9 +251,9 @@ enum Alert : uint8_t {
 
 struct AlertInput {
   bool  sensorLost = false, leak = false, diving = false;
-  float depth = 0.0f, ascent = 0.0f;
+  float depth = 0.0f, ascent = 0.0f, ppO2 = 0.0f;
   DecoResult deco = DECO_CLEAR;
-  bool  safetyVisible = false;
+  bool  safetyVisible = false, cnsHigh = false;
   bool  batteryLow = false, gapUnknown = false;
 };
 
@@ -172,8 +264,11 @@ inline Alert chooseAlert(const AlertInput& in) {
     if (in.deco.in_deco && in.depth < in.deco.ceiling_m - 0.2f) return ALERT_CEILING;
     if (in.depth > DIVE_START_M) {
       if (in.ascent > ASCENT_ALARM) return ALERT_FAST;
+      if (in.ppO2 >= PPO2_ALARM)    return ALERT_O2_HIGH;
       if (in.ascent > ASCENT_WARN)  return ALERT_FASTISH;
+      if (in.ppO2 > PPO2_MAX)       return ALERT_O2;
     }
+    if (in.cnsHigh)       return ALERT_CNS;
     if (in.deco.in_deco)  return ALERT_DECO;
     if (in.safetyVisible) return ALERT_SAFETY;
   }
@@ -181,7 +276,7 @@ inline Alert chooseAlert(const AlertInput& in) {
   if (!in.diving && in.gapUnknown)  return ALERT_NO_CLOCK;
   return ALERT_NONE;
 }
-inline bool alertIsUrgent(Alert a) { return a >= ALERT_SENSOR && a <= ALERT_FAST; }
+inline bool alertIsUrgent(Alert a) { return a >= ALERT_SENSOR && a <= ALERT_O2_HIGH; }
 
 // Batería LiPo de una celda: porcentaje aproximado a partir de los milivoltios
 inline int batteryPercent(int mv) {
@@ -196,7 +291,7 @@ inline int batteryPercent(int mv) {
 
 // Lo que se guarda en la memoria del ESP32 para no olvidar el nitrógeno al apagar
 struct SavedState {
-  static const uint32_t MAGIC = 0x42554332;   // "BUC2"
+  static const uint32_t MAGIC = 0x42554333;   // "BUC3"
   uint32_t magic = 0;
   float    pN2[DECO_N];
   float    pSurf = 1.013f;
@@ -206,9 +301,15 @@ struct SavedState {
   float    maxDepth = 0.0f;
   uint16_t diveId = 0;
   uint8_t  inDive = 0;
+  uint8_t  o2 = 0;           // % del gas elegido, 0 = aire; solo cuenta si se apagó buceando
+  uint8_t  hadDeco = 0;
+  uint8_t  flyWhy = 0;
+  float    cns = 0.0f;
+  double   fly_s = 0, since_s = NoFly::NEVER;
 
   bool valid() const {
     if (magic != MAGIC || !SurfacePressure::plausible(pSurf)) return false;
+    if (!DiveCore::gasValid(o2) || !(cns >= 0.0f && cns < 1000.0f) || !(fly_s >= 0 && fly_s <= 24 * 3600.0) || !(since_s >= 0)) return false;
     for (int i = 0; i < DECO_N; i++) if (!(pN2[i] > 0.2f && pN2[i] < 10.0f)) return false;
     return true;
   }

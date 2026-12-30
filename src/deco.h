@@ -20,11 +20,13 @@ static const float DECO_ASC_MIN = 9.0f;      // velocidad de subida del plan (m/
 static const float DECO_LN2     = 0.6931472f;
 static const float NDL_MAX      = 999.0f;    // "sin límite"
 
-// Gas que se respira. El programa solo usa aire; el motor ya admite nitrox (fO2 mayor).
-// Para trimix harían falta otros 16 compartimentos de helio: no están.
+// Gas que se respira: aire o nitrox. Para trimix harían falta otros 16 compartimentos de helio: no están.
 struct Gas {
   float fO2;
   float fN2() const { return 1.0f - fO2; }
+  float ppO2(float pAmb) const { return pAmb * fO2; }
+  // Profundidad (m) a la que se llega a esa presión parcial de oxígeno
+  float mod(float limit, float pSurf) const { return fmaxf(0.0f, (limit / fO2 - pSurf) / DECO_BAR_M); }
 };
 static const Gas GAS_AIR = {0.2098f};        // N2 + gases nobles = 0,7902
 
@@ -89,6 +91,12 @@ public:
     return false;
   }
 
+  // Carga de un tejido (%): 0 = saturado en superficie, 100 = el máximo con el que se puede salir
+  float loading(int i, float pSurf) const {
+    float p0 = (pSurf - DECO_PH2O) * GAS_AIR.fN2(), m = limitAt(i, pSurf);
+    return pN2[i] > p0 ? (pN2[i] - p0) / (m - p0) * 100.0f : 0.0f;
+  }
+
   // Techo en metros:  P_techo = (pN2 - GF·a) / (1 + GF·(1/b - 1))
   float ceiling(float pSurf) const {
     float c = 0.0f;
@@ -104,7 +112,7 @@ public:
     float pAlv = (pAmb - DECO_PH2O) * gas.fN2();
     float best = NDL_MAX;
     for (int i = 0; i < DECO_N; i++) {
-      float mSurf = pSurf + DECO_GF * (DECO_A[i] + pSurf * (1.0f / DECO_B[i] - 1.0f));
+      float mSurf = limitAt(i, pSurf);
       if (pN2[i] >= mSurf) return 0.0f;
       if (pAlv <= mSurf) continue;             // a esta presión nunca llega
       float t = -log1pf(-(mSurf - pN2[i]) / (pAlv - pN2[i])) * DECO_HT[i] / DECO_LN2;
@@ -123,6 +131,9 @@ public:
   }
 
 private:
+  // Presión de N2 máxima admitida en el tejido i con esa presión ambiente
+  static float limitAt(int i, float p) { return p + DECO_GF * (DECO_A[i] + p * (1.0f / DECO_B[i] - 1.0f)); }
+
   static float stopFor(float ceiling_m) {
     return ceiling_m > 0.0f ? ceilf(ceiling_m / DECO_STOP_M) * DECO_STOP_M : 0.0f;
   }
