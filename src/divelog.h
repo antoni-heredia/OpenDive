@@ -180,7 +180,7 @@ inline void jsonSample(Sink& o, const LogRow& r, bool first) {
 inline void uddfOpen(Sink& o, uint64_t gases) {
   o.str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<uddf xmlns=\"http://www.streit.cc/uddf/3.2/\" version=\"3.2.0\">\n"
-        "<generator><name>DiveComputer</name><type>divecomputer</type></generator>\n"
+        "<generator><name>OpenDive</name><type>divecomputer</type></generator>\n"
         "<gasdefinitions>");
   if (gases & 1) o.str("<mix id=\"gas-0\"><name>Aire</name><o2>0.21</o2><n2>0.79</n2><he>0.0</he></mix>");
   for (int p = NITROX_MIN; p <= NITROX_MAX; p++)

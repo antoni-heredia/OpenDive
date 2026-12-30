@@ -4,7 +4,7 @@ Guidance for Claude Code (claude.ai/code) when working in this repository. Code 
 
 ## What this is
 
-Dive computer on an ESP32-S3 (Super Mini): depth and temperature (MS5837-30BA), Bühlmann ZHL-16C decompression, tilt-compensated compass, 160×128 ST7735 screen, dive log on microSD and a WiFi portal. **People may dive with it: anything touching decompression, depth or alerts needs a test in `test/`.**
+OpenDive (called DiveComputer until 2026-12-30): dive computer on an ESP32-S3 (Super Mini): depth and temperature (MS5837-30BA), Bühlmann ZHL-16C decompression, tilt-compensated compass, 160×128 ST7735 screen, dive log on microSD and a WiFi portal. **People may dive with it: anything touching decompression, depth or alerts needs a test in `test/`.**
 
 ## Commands
 

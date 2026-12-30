@@ -1,4 +1,4 @@
-# Ordenador de buceo
+# OpenDive
 
 Ordenador de buceo casero con ESP32-S3: profundidad, descompresión (Bühlmann ZHL-16C), brújula, registro en microSD y
 portal web por WiFi.

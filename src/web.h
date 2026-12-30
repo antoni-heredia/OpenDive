@@ -9,7 +9,7 @@ static const char PAGE_HTML[] PROGMEM = R"HTMLEND(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f3f4f8" media="(prefers-color-scheme: light)">
-<title>openDive</title>
+<title>OpenDive</title>
 <style>
 :root{--bg:#0b0d12;--bg-el:#11141b;--surface:#171a21;--surface-2:#222732;--surface-3:#313746;--label:#f4f6fb;
 --label-2:rgba(226,232,245,.66);--label-3:rgba(226,232,245,.36);--label-4:rgba(226,232,245,.16);--sep:rgba(148,160,190,.2);
