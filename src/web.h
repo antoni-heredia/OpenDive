@@ -206,7 +206,9 @@ back:'<path d="M15 5l-7 7 7 7"/>',go:'<path d="M9 5l7 7-7 7"/>',check:'<path d="
 plus:'<path d="M12 5v14M5 12h14"/>',minus:'<path d="M5 12h14"/>',
 edit:'<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.500l4 4"/>',
 share:'<path d="M12 15V3M7.5 7.5 12 3l4.5 4.5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
-zero:'<path d="M4 12a8 8 0 1 0 2.5-5.800M4 4v4.500h4.5"/>'};
+zero:'<path d="M4 12a8 8 0 1 0 2.5-5.800M4 4v4.500h4.5"/>',
+flip:'<rect x="3" y="7" width="18" height="10" rx="3"/><path d="M9 3h6l-2-1.500M15 21H9l2 1.500"/>',
+tap:'<path d="M9 13V6a2 2 0 0 1 4 0v5l4.500 1a2.500 2.500 0 0 1 2 3l-.8 3.500a3 3 0 0 1-3 2.500h-3.500a3 3 0 0 1-2.400-1.200L6 14.500a1.700 1.700 0 0 1 3-1.500"/><path d="M6 6a5 5 0 0 1 10 0"/>'};
 const ic=(n,c)=>`<svg class="i ${c||''}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 const C=n=>`style="--c:var(--d-${n})"`;
 
@@ -320,6 +322,7 @@ function notes(t){
   if(t.sim)h+=note('orange','warn','Simulación: no hay sensor de presión');
   else if(!t.sensor)h+=note('red','warn','El sensor de presión no responde');
   if(t.leak)h+=note('red','drop','Agua dentro de la carcasa');
+  if(t.board===4&&!t.rtc)h+=note('orange','clock','El reloj no responde: perderá la hora al apagarlo');
   if(!t.sd)h+=note('orange','card','Sin tarjeta: no se guardan las inmersiones');
   if(t.battery>=0&&t.battery<=15)h+=note('orange','bat','Batería al '+t.battery+' %');
   if(t.gapUnknown)h+=note('orange','clock','No sé cuándo fue la última inmersión',again);
@@ -413,7 +416,9 @@ function gear(){
     row('sys','card','Tarjeta',t.sd?'Lista':'No está',{cls:t.sd?'':'warn'})+
     (t.battery>=0?row('sys','bat','Batería',t.battery+' %',{cls:t.battery<=15?'bad':''}):'')+
     row('sys','clock','Hora',t.clock?hour(new Date()):'Sin hora',{cls:t.clock?'':'warn'})+
-    row('temp','temp','Temperatura',n1(t.temp)+' °C')+'</div>'+
+    row('temp','temp','Temperatura',n1(t.temp)+' °C')+
+    (t.board===4?row('sys','tap','Dos golpecitos',t.taps?'Funcionan':'Sin probar',{cls:t.taps?'':'warn'}):'')+
+    row('sys','flip','Girar la pantalla','',{act:'flip'})+'</div>'+
     (t.residual||t.fly>0||t.cns>=1?`<div class="group" style="margin-top:12px">${row('n2','zero','Empezar de cero','',{act:'zero',sub:'Nitrógeno, oxígeno y espera para volar'})}</div>`:'');
 }
 
@@ -492,7 +497,7 @@ function samples(d){
   if(d.busy)return;d.busy=true;
   get('/api/dive?id='+d.id).then(r=>{d.samples=r.samples||[];},()=>{d.samples=[];}).then(()=>{if(+path()[1]===d.id)render();});
 }
-// El aparato no tiene reloj: la hora se la da el móvil cada vez que se abre esta página
+// La hora se la da el móvil cada vez que se abre esta página; solo la placa v4 la guarda al apagarse
 function clock(){const n=new Date();return fetch(`/api/hora?utc=${Math.floor(n/1000)}&tz=${-n.getTimezoneOffset()}`,{method:'POST'}).catch(()=>{});}
 
 function calPoll(){
@@ -524,6 +529,7 @@ const DO={
   seg0(){S.seg=0;render();},seg1(){S.seg=1;render();},
   calgo(){fetch('/start').then(()=>{S.cal={c:new Array(24).fill(0),h:0,t:setInterval(calPoll,300)};render();}).catch(()=>toast('Sin conexión'));},
   calstop(){calEnd(false);},
+  flip(){post('/api/pantalla?giro='+(S.st.flip?0:1)).then(status).catch(()=>toast('No se ha podido'));},
   calzero(){fetch('/reset').catch(()=>{}).then(status);},
   shut:close
 };

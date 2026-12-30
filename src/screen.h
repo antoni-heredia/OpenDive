@@ -16,6 +16,8 @@ struct ScreenData {
   float depth = 0, tempC = 0, ascent = 0;
   bool  sensorLost = false, sim = false;
   long  elapsed_s = 0;
+  int   clock_min = -1;        // hora local en minutos, para enseñarla en superficie; -1 = se bucea o no se sabe
+  bool  wifi = false;
   int   o2 = 0;                // % del nitrox, 0 = aire
   float mod = 0, ppO2 = 0, cns = 0;
   long  fly_s = 0;             // 0 = ya se puede volar, o se está buceando
@@ -96,13 +98,16 @@ class Screen {
       else text(68, Y_DEPTH + 3, 1, MID, BLACK, b);
     }
     long s = d.elapsed_s;
-    if (s >= 6000) snprintf(b, sizeof(b), "%3ld m", s / 60); else snprintf(b, sizeof(b), "%02ld:%02ld", s / 60, s % 60);
+    if (d.clock_min >= 0) snprintf(b, sizeof(b), "%2dh%02d", d.clock_min / 60, d.clock_min % 60);   // con h: que no parezca el tiempo de buceo
+    else if (s >= 6000) snprintf(b, sizeof(b), "%3ld m", s / 60); else snprintf(b, sizeof(b), "%02ld:%02ld", s / 60, s % 60);
     if (changed(time_, b)) text(W - 34, Y_DEPTH + 3, 1, WHITE, BLACK, b);
-    if ((uint32_t)d.sim != simKey_) {           // que no se confunda con una inmersión de verdad
-      simKey_ = d.sim;
+    const uint32_t strip = d.sim ? 1 : d.wifi ? 2 : 0;
+    if (strip != simKey_) {                     // que no se confunda con una inmersión de verdad
+      simKey_ = strip;
       g.fillRect(0, 68, W, 10, d.sim ? MAGENTA : BLACK);
       if (d.sim) centered(69, 1, BLACK, MAGENTA, "SIMULACION - SIN SENSOR");
-      else g.drawFastHLine(0, Y_DATA, W, rgb(40, 40, 40));
+      else if (d.wifi) centered(69, 1, CYAN, BLACK, "WIFI  192.168.4.1");
+      if (!d.sim) g.drawFastHLine(0, Y_DATA, W, rgb(40, 40, 40));
     }
   }
 
@@ -197,7 +202,9 @@ class Screen {
 public:
   explicit Screen(Adafruit_GFX& gfx) : g(gfx) {}
 
-  void frame() {
+  void frame() {                                 // en negro, y a pintarlo todo otra vez
+    head_[0] = num_[0] = time_[0] = left_[0] = right_[0] = ban_[0] = gas_[0] = 0;
+    numKey_ = leftKey_ = simKey_ = banKey_ = ~0u; batKey_ = -2; cpass_ = -999; flyRow_ = false;
     g.fillScreen(BLACK);
     for (int y : {Y_DEPTH, Y_DATA, Y_CPASS}) g.drawFastHLine(0, y, W, rgb(40, 40, 40));
   }

@@ -34,12 +34,12 @@ struct SurfacePressure {
 
   static bool plausible(float p) { return p > 0.55f && p < 1.10f; }
 
-  // Con la inmersión cerrada, una vez por segundo. Sigue al tiempo y a los viajes en coche,
-  // pero no un salto brusco hacia arriba, que sería estar metiendo el sensor en el agua.
-  void follow(float p) {
+  // Con la inmersión cerrada. Sigue al tiempo y a los viajes en coche o en avión, pero no un salto brusco
+  // hacia arriba, que sería estar metiendo el sensor en el agua. Va por tiempo: durmiendo se mide cada 3 s.
+  void follow(float p, float dt_s) {
     if (!plausible(p)) return;
     float d = p - bar;
-    if (d < 0.02f) bar += d * 0.02f;
+    if (d < 0.02f) bar += d * fminf(1.0f, 0.02f * dt_s);
   }
 };
 
@@ -135,6 +135,8 @@ public:
     since_s = surfaced_s;
     fresh_ = true;
   }
+  // Se apagó ya fuera del agua, antes de que diera la inmersión por terminada: cuenta igual, y el tiempo apagado también
+  void divedBeforeOff(bool deco) { dived(deco, 0); fresh_ = false; }
   // Tiempo apagado que se conoce más tarde. Si ya se ha vuelto a bucear, la espera es la de esa inmersión: no se toca
   void creditGap(double gap_s) { if (!fresh_) pass(gap_s); }
 private:
@@ -207,7 +209,7 @@ public:
     engine.update(p, acc_, in);
     oxygen.update(in.ppO2(p), acc_, !session.active);
     fly.pass(acc_);
-    if (!session.active && !lost) surface.follow(pAmb);
+    if (!session.active && !lost) surface.follow(pAmb, acc_);
     session.update(depth, acc_);
     if (session.started) { safety.reset(); hadDeco = false; }
     if (lost) ascent.reset(); else ascent.add(depth, acc_);
@@ -231,6 +233,13 @@ public:
     deco = engine.calculate(pAmb, surface.bar, gas);
   }
 };
+
+// Segundos que pudo estar apagado bajo el agua antes de seguir la misma inmersión. Sin reloj se supone lo que tarda en
+// guardar y arrancar. Con reloj se sabe, pero más de un cuarto de hora ya no es un apagón: ha salido y ha vuelto a entrar.
+inline float lostUnderwater(int64_t saved, int64_t now) {
+  if (saved <= 0 || now < saved) return 45.0f;
+  return fminf((float)(now - saved), 900.0f);
+}
 
 // Por orden de prioridad: gana el primero
 enum Alert : uint8_t {

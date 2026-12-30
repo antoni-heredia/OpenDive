@@ -6,6 +6,8 @@
 #include "deco.h"
 #include "dive.h"
 #include "ms5837.h"
+#include "power.h"
+#include "rv3028.h"
 #include "divelog.h"
 
 void setUp() {}
@@ -183,16 +185,50 @@ void test_volar_con_el_aparato_apagado() {
   b.pass(3600); b.dived(false, 180); double w = b.left_s; b.creditGap(72 * 3600.0); TEST_ASSERT_TRUE(b.left_s == w);
 }
 
+// Apagarlo nada más salir, antes de los 3 min: la inmersión cuenta y el tiempo apagado se descuenta
+void test_volar_apagado_al_salir() {
+  NoFly a; a.divedBeforeOff(false); TEST_ASSERT_EQUAL(NoFly::SINGLE, a.why); TEST_ASSERT_TRUE(a.left_s == 12 * 3600.0);
+  a.creditGap(5 * 3600); TEST_ASSERT_FLOAT_WITHIN(1, 7 * 3600, a.left_s);
+  NoFly b; b.divedBeforeOff(true); TEST_ASSERT_EQUAL(NoFly::DECO, b.why);
+}
+
 void test_presion_de_superficie() {
   SurfacePressure s; s.bar = 1.013f;
-  for (int i = 0; i < 600; i++) s.follow(1.005f);
+  for (int i = 0; i < 600; i++) s.follow(1.005f, 1);
   TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.005f, s.bar);
-  for (int i = 0; i < 600; i++) s.follow(1.09f);          // a 80 cm de profundidad: no es el tiempo
+  for (int i = 0; i < 600; i++) s.follow(1.09f, 1);         // a 80 cm de profundidad: no es el tiempo
   TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.005f, s.bar);
   float p = 0.90f; s.bar = p;                             // bajar 1000 m en coche en 20 min
-  for (int i = 0; i < 1200; i++) { p += 0.113f / 1200; s.follow(p); }
-  for (int i = 0; i < 300; i++) s.follow(p);
+  for (int i = 0; i < 1200; i++) { p += 0.113f / 1200; s.follow(p, 1); }
+  for (int i = 0; i < 300; i++) s.follow(p, 1);
   TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.013f, s.bar);
+}
+
+// Durmiendo se mide cada 3 s: el descenso de un avión no puede parecer una inmersión
+void test_dormido_en_un_avion() {
+  for (float step : {1.0f, 3.05f}) {
+    DiveCore c; c.surface.bar = 0.76f; c.engine.init(0.76f);
+    float p = 0.76f, worst = 0;
+    for (float t = 0; t < 20 * 60; t += step) { p += 0.253f / 1200 * step; c.feed(p, step, false); worst = fmaxf(worst, c.depth); }
+    TEST_ASSERT_FALSE(c.session.active); TEST_ASSERT_TRUE(worst < WAKE_DEPTH_M);
+    for (float t = 0; t < 600; t += step) c.feed(p, step, false);
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, p, c.surface.bar);
+  }
+}
+
+// Entrar en el agua dormido: se nota en la primera medida y el nitrógeno es el mismo que despierto
+void test_empezar_a_bucear_dormido() {
+  DiveCore a, b; a.engine.init(SEA); b.engine.init(SEA);
+  auto depth = [](float t) { return t < 100 ? 0.0f : fminf((t - 100) * 0.35f, 25.0f); };   // 21 m/min
+  for (float t = 1; t <= 700; t += 1) a.feed(at(depth(t)), 1, false);
+  float t = 0, woke = 0; bool asleep = true;
+  while (t < 700) {
+    float dt = asleep ? 3.04f : 1.0f; t += dt; b.feed(at(depth(t)), dt, false);
+    if (asleep && b.depth > WAKE_DEPTH_M) { asleep = false; woke = depth(t); }
+  }
+  TEST_ASSERT_TRUE(woke > 0 && woke < 1.6f);
+  TEST_ASSERT_TRUE(b.session.active); TEST_ASSERT_FLOAT_WITHIN(4, a.session.time_s, b.session.time_s);
+  for (int i = 0; i < DECO_N; i++) TEST_ASSERT_FLOAT_WITHIN(0.006f, a.engine.pN2[i], b.engine.pN2[i]);
 }
 
 void test_velocidad_de_subida() {
@@ -270,6 +306,54 @@ void test_seguir_tras_un_apagon() {
   TEST_ASSERT_FLOAT_WITHIN(1.0f, a.session.time_s, b.session.time_s);
   for (int i = 0; i < DECO_N; i++) TEST_ASSERT_FLOAT_WITHIN(0.0005f, a.engine.pN2[i], b.engine.pN2[i]);
   TEST_ASSERT_FLOAT_WITHIN(0.02f, a.oxygen.pct, b.oxygen.pct);
+}
+
+void test_apagon_con_reloj() {
+  const int64_t T = 1798600000;
+  TEST_ASSERT_EQUAL_FLOAT(45, lostUnderwater(T, 0));              // sin hora
+  TEST_ASSERT_EQUAL_FLOAT(45, lostUnderwater(0, T));
+  TEST_ASSERT_EQUAL_FLOAT(45, lostUnderwater(T, T - 10));         // un reloj que va para atrás no vale
+  TEST_ASSERT_EQUAL_FLOAT(130, lostUnderwater(T, T + 130));
+  TEST_ASSERT_EQUAL_FLOAT(900, lostUnderwater(T, T + 7200));
+}
+
+void test_reloj() {
+  uint8_t b[4]; Rv3028Math::toBytes(1798600000u, b);
+  TEST_ASSERT_EQUAL_HEX8(0x6B, b[3]); TEST_ASSERT_EQUAL_UINT32(1798600000u, Rv3028Math::fromBytes(b));
+  // de fábrica: 37h = x001 0000 y 35h = 1100 0000. Se conserva el bit 7, que es del ajuste del cristal
+  TEST_ASSERT_EQUAL_HEX8(0x9C, Rv3028Math::backup(0x90)); TEST_ASSERT_EQUAL_HEX8(0x1C, Rv3028Math::backup(0x10));
+  TEST_ASSERT_EQUAL_HEX8(0x1C, Rv3028Math::backup(0x7F));         // cargador y avisos, apagados
+  TEST_ASSERT_EQUAL_HEX8(0x40, Rv3028Math::clkout(0xC0));
+  TEST_ASSERT_FALSE(Rv3028Math::trusted(0, 0)); TEST_ASSERT_FALSE(Rv3028Math::trusted(946684800, 0));
+  TEST_ASSERT_TRUE(Rv3028Math::trusted(1798600000, 0)); TEST_ASSERT_TRUE(Rv3028Math::trusted(1798600000, 1798500000));
+  TEST_ASSERT_FALSE(Rv3028Math::trusted(1798500000, 1798600000)); // va por detrás de lo último guardado
+}
+
+void test_ahorro() {
+  const uint32_t T0 = 0xFFFFFFFFu - 30000;                        // con millis() a punto de dar la vuelta
+  PowerPlan p; p.portal(T0);
+  TEST_ASSERT_EQUAL(100, p.light(T0 + 299000, false)); TEST_ASSERT_TRUE(p.wifi(T0 + 299000));
+  TEST_ASSERT_FALSE(p.wifi(T0 + 300000));                         // 5 min sin usarlo
+  TEST_ASSERT_EQUAL(100, p.light(T0 + 340000, false));            // y un minuto más de pantalla
+  TEST_ASSERT_EQUAL(25, p.light(T0 + 350000, false)); TEST_ASSERT_EQUAL(0, p.light(T0 + 360000, false));
+  p.use(T0 + 400000); TEST_ASSERT_EQUAL(100, p.light(T0 + 401000, false));
+  for (uint32_t t = 0; t < 3600000; t += 1000) TEST_ASSERT_EQUAL(100, p.light(T0 + 401000 + t, true));   // buceando, siempre
+  TEST_ASSERT_EQUAL(100, p.light(T0 + 4010000, false));
+  p.portal(5000); p.wifiOff(); TEST_ASSERT_FALSE(p.wifi(5001));
+}
+
+void test_agua_o_golpecitos() {
+  WetOrTap w; uint32_t t = 1000; int taps = 0;
+  auto run = [&](uint32_t ms, bool low, bool ours) { for (uint32_t e = t + ms; t < e; t += 50) taps += w.update(low, false, ours, t); };
+  run(3000, false, false); TEST_ASSERT_EQUAL(0, taps);
+  run(150, true, true); run(2000, false, false); TEST_ASSERT_EQUAL(1, taps); TEST_ASSERT_FALSE(w.wet());
+  taps += w.update(false, true, false, t); TEST_ASSERT_EQUAL(2, taps);          // tan corto que solo quedó la marca
+  run(1900, true, false); run(100, false, false); TEST_ASSERT_FALSE(w.wet());   // una gota que pasa
+  taps = 0; run(2100, true, false); TEST_ASSERT_TRUE(w.wet()); TEST_ASSERT_EQUAL(0, taps);
+  run(5000, false, false); TEST_ASSERT_TRUE(w.wet());                           // el aviso se queda
+  WetOrTap v; v.ignore(500); TEST_ASSERT_FALSE(v.update(true, true, true, 600)); // el que despierta no enciende también el WiFi
+  TEST_ASSERT_TRUE(v.update(true, true, true, 1400));
+  WetOrTap x; x.update(true, false, false, 90000); TEST_ASSERT_FALSE(x.wet());  // al encender no da agua sin esperar
 }
 
 void test_estado_guardado() {
@@ -350,13 +434,20 @@ int main() {
   RUN_TEST(test_reloj_de_oxigeno);
   RUN_TEST(test_tiempo_para_volar);
   RUN_TEST(test_volar_con_el_aparato_apagado);
+  RUN_TEST(test_volar_apagado_al_salir);
   RUN_TEST(test_presion_de_superficie);
+  RUN_TEST(test_dormido_en_un_avion);
+  RUN_TEST(test_empezar_a_bucear_dormido);
   RUN_TEST(test_velocidad_de_subida);
   RUN_TEST(test_parada_de_seguridad);
   RUN_TEST(test_inicio_y_fin);
   RUN_TEST(test_prioridad_de_avisos);
   RUN_TEST(test_sensor_perdido_sigue_contando);
   RUN_TEST(test_seguir_tras_un_apagon);
+  RUN_TEST(test_apagon_con_reloj);
+  RUN_TEST(test_reloj);
+  RUN_TEST(test_ahorro);
+  RUN_TEST(test_agua_o_golpecitos);
   RUN_TEST(test_estado_guardado);
   RUN_TEST(test_sensor_ejemplo_de_la_hoja_de_datos);
   RUN_TEST(test_registro);

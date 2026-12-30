@@ -6,6 +6,8 @@
 #include <DNSServer.h>
 #include <Preferences.h>
 #include <esp_timer.h>
+#include <esp_sleep.h>
+#include <driver/gpio.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
 #include <Adafruit_Sensor.h>
@@ -17,12 +19,14 @@
 #include "deco.h"
 #include "dive.h"
 #include "ms5837.h"
+#include "rv3028.h"
+#include "power.h"
 #include "divelog.h"
 #include "screen.h"
 #include "web.h"
 
 // ---------------------------------------------------------------------------
-// Pines del ESP32-S3 (los mismos en el montaje de pruebas y en la placa v3)
+// Pines del ESP32-S3 (los mismos en el montaje de pruebas y en las placas v3 y v4)
 // ---------------------------------------------------------------------------
 #define TFT_CS   11
 #define TFT_RST  9
@@ -34,11 +38,13 @@
 #define MS5837_SDA_PIN 8      // Wire1 — solo Core 0
 #define MS5837_SCL_PIN 13
 #define RGB_LED_PIN    48     // LED integrado del ESP32-S3
-// Solo en la placa v3
+// Solo en las placas
 #define BATTERY_PIN    7      // mitad de la tensión de la batería
-#define LEAK_PIN       12     // nivel bajo = agua dentro
-#define LED_DESCENT    43
-#define LED_30M        44
+#define LEAK_PIN       12     // nivel bajo = agua dentro; en la v4, también dos golpecitos en la carcasa
+#define LED_DESCENT    43     // v3
+#define LED_30M        44     // v3
+#define EDGE_LEDS      43     // v4: alto = rojo, bajo = blanco, sin salida = apagados
+#define BACKLIGHT      44     // v4: bajo = pantalla encendida. ¡El mismo pin que LED_30M en la v3!
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);    // el portal lee la tarjeta y monta las respuestas desde loop()
 
@@ -46,17 +52,21 @@ Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_RST);
 static Screen             screen(tft);
 static Adafruit_NeoPixel  rgbLed(1, RGB_LED_PIN, NEO_GRB + NEO_KHZ800);
 
-// Brújula: HMC5883 en el montaje de pruebas, LSM303AGR (= LIS2MDL) en la placa v3. Se detecta al arrancar.
+// Brújula: HMC5883 en el montaje de pruebas, LSM303AGR (= LIS2MDL) en las placas. Se detecta al arrancar.
 static Adafruit_HMC5883_Unified     magHmc(12345);
 static Adafruit_LIS2MDL             magLis(12345);
 static Adafruit_LSM303_Accel_Unified accel(54321);
 enum MagChip { MAG_NONE, MAG_HMC5883, MAG_LIS2MDL };
 static MagChip s_mag     = MAG_NONE;
 static bool    s_accelOk = false;
-static bool    s_boardV3 = false;
+enum Board { BOARD_NONE = 0, BOARD_V3 = 3, BOARD_V4 = 4 };   // BOARD_NONE = montaje de pruebas
+static Board   s_board   = BOARD_NONE;
 static bool    s_hasBattery = false;
 
 static Ms5837  sensor;
+static Rv3028  rtc;                               // solo en la v4
+static PowerPlan power;
+static WetOrTap  wetOrTap;
 static DiveLog diveLog;
 Preferences    prefs;
 WebServer      server(80);
@@ -99,6 +109,11 @@ static bool       s_dived      = false;           // ya se ha buceado en este en
 static int        s_batteryPct = -1;
 static bool       s_leak       = false;
 static bool       s_wifiOn     = false;
+static bool       s_tapsWork   = false;           // ya ha reconocido golpecitos alguna vez: sin eso no se duerme
+static bool       s_flip       = false;           // imagen girada 180°
+static volatile bool s_pinFell = false;           // LEAK_PIN ha bajado desde la última vez que se miró
+static volatile bool s_dozing  = false;           // depthTask duerme entre lecturas y loop() espera
+static TaskHandle_t  s_loopTask = nullptr;
 float             g_heading    = -1;
 
 static Shared snapshot() {
@@ -110,7 +125,7 @@ static Shared snapshot() {
 }
 
 // ---------------------------------------------------------------------------
-// Hora. No hay reloj: la da el móvil al abrir la web y se cuenta desde ahí hasta que se apague.
+// Hora. La da el móvil al abrir la web y se cuenta desde ahí. En la v4 además la guarda el reloj con el aparato apagado.
 // ---------------------------------------------------------------------------
 static int64_t s_utcAtBoot = 0;                   // 0 = no se sabe
 static int     s_tzMin     = 0;
@@ -124,8 +139,16 @@ static void loadState() {
   prefs.begin("buceo", false);
   s_bootId = prefs.getUInt("arranque", 0) + 1;
   prefs.putUInt("arranque", s_bootId);
+  s_tzMin    = (int)prefs.getUInt("huso", 840) - 840;    // sin signo, para usar siempre el mismo tipo
+  s_tapsWork = prefs.getUInt("toques", 0);
+  s_flip     = prefs.getUInt("giro", 0);
   s_haveBoot = prefs.getBytesLength("estado") == sizeof(SavedState) &&
                prefs.getBytes("estado", &s_boot, sizeof(SavedState)) == sizeof(SavedState) && s_boot.valid();
+  prefs.end();
+}
+static void writeSetting(const char* key, uint32_t v) {
+  prefs.begin("buceo", false);
+  if (prefs.getUInt(key, ~0u) != v) prefs.putUInt(key, v);
   prefs.end();
 }
 static void writeState(const SavedState& st) {
@@ -152,6 +175,7 @@ static void saveState(const Shared& s) {
 }
 
 static void setClock(int64_t utc, int tzMin) {
+  if (tzMin != s_tzMin) writeSetting("huso", tzMin + 840);
   s_tzMin = tzMin;
   s_utcAtBoot = utc - upSeconds();
   if (s_gapUnknown && s_boot.utc > 0) {           // ya se sabe cuánto hace de la última
@@ -243,6 +267,11 @@ void depthTask(void* /*param*/) {
     int64_t now = esp_timer_get_time();
     float   dt  = (now - last) / 1e6f;
     last = now;
+    if (s_dozing && !s_sim) {                      // recién despertado y solo hay una lectura: si es rara, asegurarse
+      for (int i = 0; !good && i < 3; i++) good = sensor.read(b, t);
+      median.reset();
+      for (int i = 0; good && i < 2 && depthFrom(b, core.surface.bar) > WAKE_DEPTH_M; i++) { median.add(b); good = sensor.read(b, t); }
+    }
     if (good) { pAmb = median.add(b); tempC = t; lastGood = now; }
     else if (now - lastGood > 1000000LL && now - lastRetry > 1000000LL) {
       lastRetry = now; median.reset(); sensor.init();          // puede ser un falso contacto: reintentar
@@ -262,9 +291,12 @@ void depthTask(void* /*param*/) {
     }
     core.feed(pAmb, dt, lost);
     publish(pAmb, tempC, lost);
+    const bool wake = s_dozing && (lost || core.session.active || core.depth > WAKE_DEPTH_M || digitalRead(LEAK_PIN) == LOW);
     xSemaphoreGive(g_mutex);
 
-    vTaskDelay(pdMS_TO_TICKS(60));
+    if (!s_dozing) vTaskDelay(pdMS_TO_TICKS(60));
+    else if (wake) { s_dozing = false; xTaskNotifyGive(s_loopTask); }
+    else esp_light_sleep_start();                  // hasta SLEEP_MS, o antes si baja LEAK_PIN
   }
 }
 
@@ -331,6 +363,15 @@ float calculateHeading(sensors_event_t magEvent, sensors_event_t accEvent) {
   return heading * 180.0 / PI;
 }
 
+// Registros sueltos del LSM303AGR que su librería no cubre (acelerómetro 0x19, brújula 0x1E)
+static void lsmWrite(uint8_t addr, uint8_t reg, uint8_t v) {
+  Wire.beginTransmission(addr); Wire.write(reg); Wire.write(v); Wire.endTransmission();
+}
+static uint8_t lsmRead(uint8_t addr, uint8_t reg) {
+  Wire.beginTransmission(addr); Wire.write(reg);
+  if (Wire.endTransmission() != 0 || Wire.requestFrom(addr, (uint8_t)1) != 1) return 0;
+  return (uint8_t)Wire.read();
+}
 static bool i2cPresent(uint8_t addr) {
   Wire.beginTransmission(addr);
   return Wire.endTransmission() == 0;
@@ -341,7 +382,6 @@ static bool hmcPresent() {                        // el begin() de su librería 
   return Wire.read() == 'H' && Wire.read() == '4' && Wire.read() == '3';
 }
 static void setupCompass(void) {
-  Wire.begin(I2C_SDA, I2C_SCL);                   // pines definidos en platformio.ini
   if (magLis.begin())                       s_mag = MAG_LIS2MDL;
   else if (hmcPresent() && magHmc.begin())  s_mag = MAG_HMC5883;
   s_accelOk = accel.begin(0x19) || accel.begin(0x18);
@@ -490,6 +530,7 @@ void handleClock(void) {
   int     tz  = server.arg("tz").toInt();
   if (utc < 1767225600LL || tz < -840 || tz > 840) { sendOk(false); return; }   // anterior a 2026: no vale
   setClock(utc, tz);
+  if (rtc.ok() && !rtc.set(utc)) Serial.println("Reloj: no se ha podido poner en hora");
   sendOk(true);
 }
 
@@ -512,6 +553,20 @@ void handleClearN2(void) {
   xSemaphoreGive(g_mutex);
   s_gapUnknown = false; s_haveBoot = false;
   prefs.begin("buceo", false); prefs.remove("estado"); prefs.end();
+  sendOk(true);
+}
+
+static void applyFlip(void) {
+  tft.setRotation(s_flip ? 3 : 1);                // apaisada: 160×128
+  screen.frame();
+}
+// Según cómo quede montada, la pantalla puede salir del revés
+void handleScreen(void) {
+  const String a = server.arg("giro");
+  if (a.length() != 1 || (a[0] != '0' && a[0] != '1')) { sendOk(false); return; }
+  s_flip = a[0] == '1';
+  writeSetting("giro", s_flip);
+  applyFlip();
   sendOk(true);
 }
 
@@ -548,8 +603,9 @@ void handleReset(void) {
 }
 
 void handleStatus(void) {
+  power.portal(millis());                         // la página lo pide cada 5 s mientras se mira: que no se apague el WiFi
   Shared s = snapshot();
-  char buf[1024], tis[DECO_N * 5]; int n = 0;
+  char buf[1152], tis[DECO_N * 5]; int n = 0;
   DecoEngine e; memcpy(e.pN2, s.pN2, sizeof(e.pN2));
   for (int i = 0; i < DECO_N; i++) n += snprintf(tis + n, sizeof(tis) - n, i ? ",%.0f" : "%.0f", fminf(e.loading(i, s.pSurf), 999.0f));
   snprintf(buf, sizeof(buf),
@@ -560,7 +616,8 @@ void handleStatus(void) {
     "\"depth\":%.1f,\"ndl\":%.0f,\"ceiling\":%.1f,\"in_deco\":%s,"
     "\"temp\":%.1f,\"surface\":%.3f,\"sensor\":%s,\"sim\":%s,\"sd\":%s,\"battery\":%d,\"leak\":%s,"
     "\"clock\":%s,\"residual\":%s,\"gapUnknown\":%s,"
-    "\"diving\":%s,\"o2\":%d,\"mod\":%.1f,\"ppO2\":%.2f,\"cns\":%.0f,\"fly\":%.0f,\"flyWhy\":%d,\"tissues\":[%s]}",
+    "\"diving\":%s,\"o2\":%d,\"mod\":%.1f,\"ppO2\":%.2f,\"cns\":%.0f,\"fly\":%.0f,\"flyWhy\":%d,"
+    "\"board\":%d,\"rtc\":%s,\"taps\":%s,\"flip\":%s,\"tissues\":[%s]}",
     calState.collecting ? "calibrating" : "idle", calState.samples,
     calState.minX, calState.minY, calState.minZ,
     calState.maxX, calState.maxY, calState.maxZ,
@@ -570,7 +627,8 @@ void handleStatus(void) {
     diveLog.ok ? "true" : "false", s_batteryPct, s_leak ? "true" : "false",
     s_utcAtBoot ? "true" : "false", s.residual ? "true" : "false", gapMatters(s) ? "true" : "false",
     s.session.active ? "true" : "false", DiveCore::gasPercent(s.gas), s.gas.mod(PPO2_MAX, s.pSurf), s.ppO2, s.cns,
-    s.fly.left_s, s.fly.why, tis);
+    s.fly.left_s, s.fly.why, (int)s_board, rtc.ok() ? "true" : "false", s_tapsWork ? "true" : "false",
+    s_flip ? "true" : "false", tis);
   server.send(200, "application/json", buf);
 }
 
@@ -588,6 +646,7 @@ static void setupRoutes(void) {
   server.on("/api/hora",      HTTP_POST, handleClock);
   server.on("/api/gas",       HTTP_POST, handleGas);
   server.on("/api/nitrogeno", HTTP_POST, handleClearN2);
+  server.on("/api/pantalla",  HTTP_POST, handleScreen);
   server.on("/clearlog",      HTTP_POST, handleClearLog);
 
   // Captive portal: redirigir detección de conectividad de cada SO a la página principal
@@ -605,13 +664,15 @@ static void setupRoutes(void) {
   server.onNotFound(redir);
 }
 
-// El WiFi se apaga al bucear (bajo el agua no llega y gasta mucha batería) y vuelve al terminar
+// El WiFi se apaga al bucear (bajo el agua no llega y gasta mucha batería) y vuelve al terminar.
+// Con él apagado sobra velocidad: el procesador baja a 80 MHz, que no afecta a los buses.
 static void wifiStart(void) {
+  setCpuFrequencyMhz(240);
   WiFi.persistent(false);
   WiFi.disconnect(true);
   delay(200);
   WiFi.mode(WIFI_AP);
-  WiFi.setTxPower(WIFI_POWER_19_5dBm);
+  WiFi.setTxPower(s_board == BOARD_V4 ? WIFI_POWER_8_5dBm : WIFI_POWER_19_5dBm);   // el móvil está al lado
   WiFi.setSleep(false);
   delay(200);
   bool ok = WiFi.softAP(AP_SSID, strlen(AP_PASS) ? AP_PASS : nullptr, 1);  // canal 1
@@ -619,6 +680,7 @@ static void wifiStart(void) {
   server.begin();
   dnsServer.start(53, "*", WiFi.softAPIP());       // cualquier dominio → captive portal
   s_wifiOn = true;
+  power.portal(millis());
 }
 static void wifiStop(void) {
   dnsServer.stop();
@@ -626,12 +688,21 @@ static void wifiStop(void) {
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_OFF);
   s_wifiOn = false;
+  power.wifiOff();
+  setCpuFrequencyMhz(80);
 }
 
 // ---------------------------------------------------------------------------
 // LED: rojo a 30 m, verde parpadeante en bajada constante, rojo parpadeante con un aviso urgente.
-// En la placa v3 lo repiten los dos LED del borde, porque el del ESP32 queda bajo la pantalla.
+// En las placas lo repiten los dos LED del borde, porque el del ESP32 queda bajo la pantalla.
 // ---------------------------------------------------------------------------
+static void edgeLeds(bool red, bool white) {
+  if (s_board == BOARD_V3) { digitalWrite(LED_30M, red); digitalWrite(LED_DESCENT, white); }
+  if (s_board != BOARD_V4) return;
+  if (!red && !white) { pinMode(EDGE_LEDS, INPUT); return; }
+  digitalWrite(EDGE_LEDS, red);                    // antes de activar la salida, para que no asome el otro color
+  pinMode(EDGE_LEDS, OUTPUT);
+}
 static void updateLeds(float depth, bool urgent, bool blink) {
   static float         depthPrev = 0.0f, velPrev = 0.0f;
   static unsigned long sampleMs  = 0;
@@ -655,25 +726,75 @@ static void updateLeds(float depth, bool urgent, bool blink) {
   shown = want;
   rgbLed.setPixelColor(0, red ? rgbLed.Color(255, 0, 0) : green ? rgbLed.Color(0, 255, 0) : 0);
   rgbLed.show();
-  if (s_boardV3) { digitalWrite(LED_30M, red); digitalWrite(LED_DESCENT, green); }
+  edgeLeds(red, green);
 }
 
 // ---------------------------------------------------------------------------
-// Batería y agua: solo existen en la placa v3
+// Las placas: batería, agua dentro y, en la v4, luz de la pantalla y golpecitos
 // ---------------------------------------------------------------------------
-static void setupBoardV3(void) {
+static void IRAM_ATTR onPinFell() { s_pinFell = true; }
+
+// Luz de la pantalla de la v4. Al 100 % no hay PWM de por medio: el pin se queda fijo a nivel bajo.
+static void backlight(int pct) {
+  static int shown = -1;
+  if (s_board != BOARD_V4 || pct == shown) return;
+  if (shown > 0 && shown < 100) ledcDetach(BACKLIGHT);
+  shown = pct;
+  if (pct > 0 && pct < 100) { ledcAttach(BACKLIGHT, 1000, 8); ledcWrite(BACKLIGHT, 255 - 255 * pct / 100); return; }
+  digitalWrite(BACKLIGHT, pct ? LOW : HIGH);
+  pinMode(BACKLIGHT, OUTPUT);
+  digitalWrite(BACKLIGHT, pct ? LOW : HIGH);
+}
+
+// Si el reloj no contesta también hay que saber que es una v4: con el pin 44 de la v3 se apagaría la pantalla a 30 m.
+// Ahí la v4 lleva una resistencia a 3,3 V y la v3 un LED a masa.
+static bool backlightPullup(void) {
+  pinMode(BACKLIGHT, INPUT_PULLDOWN); delay(5);
+  pinMode(BACKLIGHT, INPUT);          delay(5);
+  return digitalRead(BACKLIGHT) == HIGH;
+}
+
+// Doble golpe en cualquier eje → INT1 → LEAK_PIN a nivel bajo mientras dura TIME_LATENCY.
+// Falta ajustar el umbral con la carcasa de verdad.
+static void setupTaps(void) {
+  static const uint8_t CFG[][2] = {
+    {0x20, 0x77},                                  // CTRL_REG1: 400 Hz, los tres ejes (un golpe dura pocos ms)
+    {0x21, 0x04},                                  // CTRL_REG2: filtro paso alto solo para los golpes: quita la gravedad
+    {0x3A, 64},                                    // umbral: 64 × 16 mg = 1 g
+    {0x3B, 10},                                    // cada golpe, 25 ms como mucho
+    {0x3C, 40},                                    // 100 ms sin mirar tras el primero
+    {0x3D, 200},                                   // el segundo, en los 500 ms siguientes
+    {0x38, 0x2A},                                  // CLICK_CFG: doble en X, Y y Z
+    {0x22, 0x80},                                  // CTRL_REG3: los golpes salen por INT1
+  };
+  for (auto& r : CFG) lsmWrite(0x19, r[0], r[1]);
+}
+
+static void setupBoard(void) {
   // Con el divisor de la placa el pin vuelve solo a media batería; sin nada conectado se queda a cero
   pinMode(BATTERY_PIN, INPUT_PULLDOWN); delay(5);
   pinMode(BATTERY_PIN, INPUT);          delay(300);
   s_hasBattery = analogReadMilliVolts(BATTERY_PIN) > 1300;
-  s_boardV3    = s_hasBattery || s_mag == MAG_LIS2MDL;
-  if (!s_boardV3) return;
+  if (rtc.begin())                                   s_board = BOARD_V4;
+  else if (s_hasBattery || s_mag == MAG_LIS2MDL)     s_board = backlightPullup() ? BOARD_V4 : BOARD_V3;
+  Serial.printf("Placa: %s, reloj: %s\n", s_board == BOARD_V4 ? "v4" : s_board == BOARD_V3 ? "v3" : "montaje de pruebas",
+                rtc.ok() ? "OK" : "NO");
+  if (s_board == BOARD_NONE) return;
   pinMode(LEAK_PIN, INPUT);                        // la placa ya lleva la resistencia
-  pinMode(LED_DESCENT, OUTPUT);
-  pinMode(LED_30M, OUTPUT);
+  pinMode(LED_DESCENT, s_board == BOARD_V3 ? OUTPUT : INPUT);
+  if (s_board == BOARD_V3) { pinMode(LED_30M, OUTPUT); return; }
+  if (s_accelOk) setupTaps();
+  attachInterrupt(LEAK_PIN, onPinFell, FALLING);
 }
-static void readBoardV3(void) {
-  static unsigned long batMs = 0, dryMs = 0;
+
+static void onTap(void) {
+  if (s_open) return;                              // buceando la pantalla no se toca: siempre encendida
+  backlight(25); delay(120); backlight(100);       // un parpadeo: te he oído
+  if (s_wifiOn) power.portal(millis()); else wifiStart();
+}
+
+static void readBoard(void) {
+  static unsigned long batMs = 0;
   unsigned long now = millis();
   if (s_hasBattery && (batMs == 0 || now - batMs > 5000UL)) {
     batMs = now;
@@ -681,10 +802,47 @@ static void readBoardV3(void) {
     for (int i = 0; i < 16; i++) mv += analogReadMilliVolts(BATTERY_PIN);
     s_batteryPct = batteryPercent(mv / 8);         // media de 16, por 2 del divisor
   }
-  if (s_boardV3) {
-    if (digitalRead(LEAK_PIN) == HIGH) dryMs = now;
-    if (now - dryMs > 2000UL) s_leak = true;       // una vez mojado, el aviso se queda
-  }
+  if (s_board == BOARD_NONE) return;
+  const bool low  = digitalRead(LEAK_PIN) == LOW;
+  const bool ours = low && s_board == BOARD_V4 && s_accelOk && (lsmRead(0x19, 0x39) & 0x40);   // CLICK_SRC: ha sido él
+  const bool fell = s_pinFell;
+  if (!low || ours) s_pinFell = false;
+  if (ours && !s_tapsWork) { s_tapsWork = true; writeSetting("toques", 1); }
+  const bool tap = wetOrTap.update(low, fell, ours, now);
+  s_leak = wetOrTap.wet();
+  if (tap && s_board == BOARD_V4) onTap();
+}
+
+// ---------------------------------------------------------------------------
+// Dormir en superficie (solo v4): todo apagado, y depthTask despierta cada SLEEP_MS a medir la presión.
+// Se vuelve con dos golpecitos, al meterlo en el agua o si falla el sensor.
+// ---------------------------------------------------------------------------
+static void sleepAtSurface(const Shared& s) {
+  static const uint8_t KEEP[] = {TFT_CS, TFT_RST, TFT_DC, TFT_MOSI, TFT_SCLK, SD_CS, RGB_LED_PIN, BACKLIGHT, LEAK_PIN};
+  saveState(s);
+  backlight(0);
+  tft.enableSleep(true);
+  const uint8_t mag = lsmRead(0x1E, 0x60);         // CFG_REG_A_M: la brújula, parada
+  if (mag) lsmWrite(0x1E, 0x60, mag | 0x03);
+
+  for (uint8_t p : KEEP) gpio_sleep_sel_dis((gpio_num_t)p);          // que durmiendo no suelte estos pines
+  detachInterrupt(LEAK_PIN);
+  gpio_wakeup_enable((gpio_num_t)LEAK_PIN, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  esp_sleep_enable_timer_wakeup(SLEEP_MS * 1000ULL);
+  ulTaskNotifyTake(pdTRUE, 0);
+  s_dozing = true;
+  ulTaskNotifyTake(pdTRUE, portMAX_DELAY);         // aquí se queda hasta que depthTask avise
+  gpio_wakeup_disable((gpio_num_t)LEAK_PIN);
+  attachInterrupt(LEAK_PIN, onPinFell, FALLING);
+
+  if (mag) lsmWrite(0x1E, 0x60, mag);
+  tft.enableSleep(false); delay(120);
+  const int64_t t = rtc.now();                     // el contador del ESP32 se desvía algo durmiendo
+  if (t && s_utcAtBoot) s_utcAtBoot = t - upSeconds();
+  s_pinFell = false;
+  wetOrTap.ignore(millis());
+  power.use(millis());
 }
 
 static void showSplash(void) {
@@ -712,7 +870,8 @@ static void showSplash(void) {
 static void setupTFT(bool splash) {
   SPI.begin(TFT_SCLK, SD_MISO, TFT_MOSI);
   tft.initR(INITR_BLACKTAB);
-  tft.setRotation(1);   // apaisada: 160×128
+  applyFlip();
+  backlight(100);
   if (splash) showSplash();
   screen.frame();
 }
@@ -764,9 +923,15 @@ void setup(void) {
   const bool wasDiving = s_haveBoot && s_boot.inDive;   // ¿se apagó en mitad de una inmersión?
 
   rgbLed.begin(); rgbLed.setBrightness(80); rgbLed.clear(); rgbLed.show();
-  setupTFT(!wasDiving);
+  Wire.begin(I2C_SDA, I2C_SCL);                         // pines definidos en platformio.ini
   setupCompass();
+  setupBoard();                                         // antes que la pantalla: hay que saber quién manda en su luz
+  setupTFT(!wasDiving);
   loadCalibration();
+
+  // Hora del reloj de la placa, si es de fiar
+  const int64_t rtcNow = rtc.now();
+  if (Rv3028Math::trusted(rtcNow, s_haveBoot ? s_boot.utc : 0)) s_utcAtBoot = rtcNow - upSeconds();
 
   float bar = 0.0f, tempC = 0.0f, b, t;
   bool sensorOk = sensor.begin(MS5837_SDA_PIN, MS5837_SCL_PIN), haveBar = false;
@@ -791,23 +956,29 @@ void setup(void) {
   memcpy(s_bootN2, core.engine.pN2, sizeof(s_bootN2));
   s_bootCns = core.oxygen.pct;
 
-  setupBoardV3();
   if (!diveLog.begin(SD_CS)) Serial.println("SD: no detectada");
 
   if (submerged) {                                      // seguir la misma inmersión, con el mismo gas
     core.setGas(s_boot.o2);
-    core.resume(pAmb, s_boot.dive_s, s_boot.maxDepth, 45.0f);
+    core.resume(pAmb, s_boot.dive_s, s_boot.maxDepth, lostUnderwater(s_boot.utc, utcNow()));
     core.hadDeco = s_boot.hadDeco;
     s_gapUnknown = false;                               // el apagón ha sido bajo el agua: no hay superficie que descontar
     s_open = s_dived = true;
     if (diveLog.has(s_boot.diveId)) s_diveId = s_boot.diveId;
-  } else if (wasDiving) { s_boot.inDive = 0; writeState(s_boot); }
+  } else if (wasDiving) {                               // se apagó ya fuera, sin darla por terminada: cuenta para volar
+    if (s_boot.dive_s >= DIVE_MIN_S) core.fly.divedBeforeOff(s_boot.hadDeco);
+    s_boot.inDive = 0;
+    s_boot.fly_s = core.fly.left_s; s_boot.since_s = core.fly.since_s; s_boot.flyWhy = core.fly.why;
+    writeState(s_boot);
+  }
+  if (s_utcAtBoot) setClock(utcNow(), s_tzMin);         // descuenta el tiempo apagado, como cuando la da el móvil
   core.depth = depthFrom(pAmb, core.surface.bar);
   publish(pAmb, tempC, false);
 
   setupRoutes();
-  if (!submerged) wifiStart();
+  if (submerged) setCpuFrequencyMhz(80); else wifiStart();
 
+  s_loopTask = xTaskGetCurrentTaskHandle();
   xTaskCreatePinnedToCore(depthTask, "depthTask", 8192, nullptr, 2, nullptr, 0);   // Core 0
   Serial.println("Listo");
 }
@@ -817,7 +988,7 @@ void loop(void) {
 
   float heading = readCompass();
   g_heading = heading;
-  readBoardV3();
+  readBoard();
 
   Shared s = snapshot();
   if (millis() - s.beat > 3000UL) s.sensorLost = true;  // la tarea de profundidad se ha parado
@@ -849,9 +1020,21 @@ void loop(void) {
   d.sensorLost = s.sensorLost; d.sim = s_sim; d.elapsed_s = (long)s.session.shown(); d.deco = s.deco;
   d.o2 = DiveCore::gasPercent(s.gas); d.mod = s.gas.mod(PPO2_MAX, s.pSurf); d.ppO2 = s.ppO2; d.cns = s.cns;
   d.fly_s = s.session.active ? 0 : (long)s.fly.left_s;
+  if (s_utcAtBoot && !s.session.active) d.clock_min = (int)(((utcNow() / 60 + s_tzMin) % 1440 + 1440) % 1440);
+  d.wifi = s_wifiOn && s_board == BOARD_V4;       // en las demás está siempre
   d.safetyLeft_s = s.safety.left(); d.alert = chooseAlert(in); d.blink = blink;
   screen.draw(d);
   updateLeds(s.depth, alertIsUrgent(d.alert), blink);
+
+  if (s_board == BOARD_V4) {
+    // Si nunca ha notado un golpecito no se apaga nada: no habría forma de volver a encenderlo.
+    // Con un ordenador enchufado tampoco, o se cortaría el USB al grabar el programa.
+    const bool busy = s_open || s.session.active || s_sim || alertIsUrgent(d.alert) || calState.collecting ||
+                      !s_accelOk || !s_tapsWork || Serial.isPlugged();
+    const int light = power.light(millis(), busy);
+    if (s_wifiOn && !busy && !power.wifi(millis())) wifiStop();
+    if (light) backlight(light); else sleepAtSurface(s);
+  }
 
   delay(30);
 }
