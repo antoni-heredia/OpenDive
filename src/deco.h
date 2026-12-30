@@ -1,21 +1,34 @@
-// Bühlmann ZHL-16C decompression engine — N2 only (air diving)
-// No dynamic memory, no stdlib beyond <math.h>. Safe for FreeRTOS Core 0.
-// Reference: Bühlmann A.A. "Tauchmedizin" 5th ed.; Wikipedia ZH-L16C table.
+// Motor de descompresión Bühlmann ZHL-16C (compartimentos de N2)
+// Sin Arduino, sin memoria dinámica: se compila igual en el ESP32 y en el PC (ver test/).
+// Referencia: Bühlmann A.A. "Tauchmedizin" 5ª ed.; tabla ZH-L16C de Wikipedia.
 //
-// Usage:
+// Trabaja con presiones absolutas en bar, no con metros: así vale en altitud y en agua dulce.
+//
 //   DecoEngine eng;
-//   eng.init();                          // call once at dive start
-//   eng.update(depth_m, dt_s);           // call every sample period
-//   DecoResult r = eng.calculate(depth_m);  // get NDL / ceiling
+//   eng.init(pSurf);                           // saturado de aire en superficie
+//   eng.update(pAmb, dt_s, gas);               // dt_s = tiempo REAL transcurrido, medido
+//   DecoResult r = eng.calculate(pAmb, pSurf, gas);
 #pragma once
 #include <math.h>
 
-static const int   DECO_N    = 16;
-static const float DECO_FN2  = 0.7902f;  // N2 fraction in air
-static const float DECO_PH2O = 0.0627f;  // water vapour at 37 °C (bar)
-static const float DECO_GF   = 0.85f;    // gradient factor (recreational moderate)
+static const int   DECO_N       = 16;
+static const float DECO_PH2O    = 0.0627f;   // vapor de agua a 37 °C (bar)
+static const float DECO_GF      = 0.85f;     // factor de gradiente (recreativo moderado)
+static const float DECO_BAR_M   = 0.1005182f; // bar por metro de agua de mar (1025 kg/m3)
+static const float DECO_STOP_M  = 3.0f;      // paradas cada 3 m
+static const float DECO_ASC_MIN = 9.0f;      // velocidad de subida del plan (m/min)
+static const float DECO_LN2     = 0.6931472f;
+static const float NDL_MAX      = 999.0f;    // "sin límite"
 
-// ZHL-16C N2 half-times (min), a-values (bar), b-values
+// Gas que se respira. El programa solo usa aire; el motor ya admite nitrox (fO2 mayor).
+// Para trimix harían falta otros 16 compartimentos de helio: no están.
+struct Gas {
+  float fO2;
+  float fN2() const { return 1.0f - fO2; }
+};
+static const Gas GAS_AIR = {0.2098f};        // N2 + gases nobles = 0,7902
+
+// Semiperiodos N2 (min) y coeficientes a (bar) y b
 static const float DECO_HT[DECO_N] = {
     5.0f,   8.0f,  12.5f,  18.5f,  27.0f,  38.3f,  54.3f,  77.0f,
   109.0f, 146.0f, 187.0f, 239.0f, 305.0f, 390.0f, 498.0f, 635.0f
@@ -30,73 +43,116 @@ static const float DECO_B[DECO_N] = {
 };
 
 struct DecoResult {
-  float ceiling_m;  // minimum ascent ceiling (m), 0 if no deco required
-  float ndl_min;    // no-deco limit remaining (min), 0 if already in deco
+  float ceiling_m;  // no subir por encima de esto (m); 0 = se puede salir
+  float ndl_min;    // minutos que quedan sin descompresión; 0 si ya la hay
   bool  in_deco;
+  float stop_m;     // parada: el techo llevado al múltiplo de 3 m más hondo
+  int   stop_min;   // minutos en esa parada
+  int   tts_min;    // minutos hasta la superficie, subida y paradas incluidas
 };
+static const DecoResult DECO_CLEAR = {0.0f, NDL_MAX, false, 0.0f, 0, 0};
 
 class DecoEngine {
 public:
-  float pN2[DECO_N];  // tissue N2 partial pressures (bar)
+  float pN2[DECO_N];  // presión parcial de N2 en cada tejido (bar)
 
-  // Initialise tissues to surface saturation on air
-  void init() {
-    float p0 = (1.0f - DECO_PH2O) * DECO_FN2;  // ~0.745 bar
+  void init(float pSurf) {
+    float p0 = (pSurf - DECO_PH2O) * GAS_AIR.fN2();
     for (int i = 0; i < DECO_N; i++) pN2[i] = p0;
   }
 
-  // Integrate Haldane gas exchange for dt_s seconds at depth_m
-  void update(float depth_m, float dt_s) {
-    float p_amb = 1.0f + depth_m / 10.0f;
-    float p_alv = (p_amb - DECO_PH2O) * DECO_FN2;
-    float dt_min = dt_s / 60.0f;
+  // Ecuación de Haldane con el tiempo real transcurrido. Es exacta a presión constante, así que
+  // vale igual para un segundo de buceo que para varias horas de superficie.
+  void update(float pAmb, float dt_s, const Gas& gas) {
+    if (!(dt_s > 0.0f)) return;
+    float pAlv = (pAmb - DECO_PH2O) * gas.fN2();
+    for (int i = 0; i < DECO_N; i++)
+      pN2[i] += (pAlv - pN2[i]) * -expm1f(-DECO_LN2 / DECO_HT[i] * dt_s / 60.0f);
+  }
+
+  // Descuenta un intervalo en superficie que no se conocía al arrancar (el móvil da la hora más tarde).
+  // start[] = tejidos con los que se arrancó; since_s = segundos desde entonces.
+  // La ecuación es lineal: lo que sobraba al arrancar se ha ido reduciendo al mismo ritmo que todo.
+  void creditGap(const float start[DECO_N], float gap_s, float since_s, float pSurf) {
+    if (!(gap_s > 0.0f)) return;
+    float pAlv = (pSurf - DECO_PH2O) * GAS_AIR.fN2();
     for (int i = 0; i < DECO_N; i++) {
-      float k = 0.693147f / DECO_HT[i];
-      pN2[i] += (p_alv - pN2[i]) * (1.0f - expf(-k * dt_min));
+      float k = DECO_LN2 / DECO_HT[i] / 60.0f;
+      pN2[i] -= (start[i] - pAlv) * -expm1f(-k * gap_s) * expf(-k * since_s);
     }
   }
 
-  // Compute ceiling and NDL for current tissue state
-  DecoResult calculate(float depth_m) const {
-    float p_amb = 1.0f + depth_m / 10.0f;
-    float p_alv = (p_amb - DECO_PH2O) * DECO_FN2;
+  // ¿Queda nitrógeno de más respecto a un cuerpo saturado en superficie?
+  bool residual(float pSurf) const {
+    float p0 = (pSurf - DECO_PH2O) * GAS_AIR.fN2();
+    for (int i = 0; i < DECO_N; i++) if (pN2[i] > p0 + 0.02f) return true;
+    return false;
+  }
 
-    float ceil_bar = 0.0f;
-    float ndl_min  = 999.0f;
-
+  // Techo en metros:  P_techo = (pN2 - GF·a) / (1 + GF·(1/b - 1))
+  float ceiling(float pSurf) const {
+    float c = 0.0f;
     for (int i = 0; i < DECO_N; i++) {
-      float a = DECO_A[i], b = DECO_B[i];
-
-      // GF-adjusted ceiling pressure:  P_ceil = (pN2 - GF*a) / (1 + GF*(1/b - 1))
-      float denom    = 1.0f + DECO_GF * (1.0f / b - 1.0f);
-      float p_ceil_i = (pN2[i] - DECO_GF * a) / denom;
-      if (p_ceil_i > ceil_bar) ceil_bar = p_ceil_i;
-
-      // NDL: analytical time for this compartment to reach surface M-value with GF
-      // M_surf_gf = 1 + GF*(a + 1/b - 1)
-      float m_surf = 1.0f + DECO_GF * (a + 1.0f / b - 1.0f);
-      float ndl_i  = 999.0f;
-
-      if (pN2[i] >= m_surf) {
-        ndl_i = 0.0f;  // already at or over limit
-      } else if (p_alv > pN2[i]) {
-        // Loading: invert Schreiner to solve for time
-        float ratio = (m_surf - pN2[i]) / (p_alv - pN2[i]);
-        if (ratio < 1.0f) {
-          float k = 0.693147f / DECO_HT[i];
-          ndl_i = -logf(1.0f - ratio) / k;
-        }
-        // else: saturation asymptote < m_surf → no NDL limit from this compartment
-      }
-      // Offgassing: compartment moves away from M-value → no NDL contribution
-
-      if (ndl_i < ndl_min) ndl_min = ndl_i;
+      float p = (pN2[i] - DECO_GF * DECO_A[i]) / (1.0f + DECO_GF * (1.0f / DECO_B[i] - 1.0f));
+      if (p > c) c = p;
     }
+    return c > pSurf ? (c - pSurf) / DECO_BAR_M : 0.0f;
+  }
 
-    DecoResult r;
-    r.ceiling_m = (ceil_bar > 1.0f) ? (ceil_bar - 1.0f) * 10.0f : 0.0f;
-    r.in_deco   = (r.ceiling_m > 0.3f);  // >0.3 m threshold avoids floating-point noise
-    r.ndl_min   = r.in_deco ? 0.0f : ndl_min;
+  // Minutos hasta que algún tejido llegue al máximo admitido en superficie
+  float ndl(float pAmb, float pSurf, const Gas& gas) const {
+    float pAlv = (pAmb - DECO_PH2O) * gas.fN2();
+    float best = NDL_MAX;
+    for (int i = 0; i < DECO_N; i++) {
+      float mSurf = pSurf + DECO_GF * (DECO_A[i] + pSurf * (1.0f / DECO_B[i] - 1.0f));
+      if (pN2[i] >= mSurf) return 0.0f;
+      if (pAlv <= mSurf) continue;             // a esta presión nunca llega
+      float t = -log1pf(-(mSurf - pN2[i]) / (pAlv - pN2[i])) * DECO_HT[i] / DECO_LN2;
+      if (t < best) best = t;
+    }
+    return best;
+  }
+
+  DecoResult calculate(float pAmb, float pSurf, const Gas& gas) const {
+    DecoResult r = DECO_CLEAR;
+    r.ceiling_m = ceiling(pSurf);
+    r.ndl_min   = ndl(pAmb, pSurf, gas);
+    r.in_deco   = r.ceiling_m > 0.0f;
+    if (r.in_deco) { r.ndl_min = 0.0f; plan(pAmb, pSurf, gas, r); }
     return r;
+  }
+
+private:
+  static float stopFor(float ceiling_m) {
+    return ceiling_m > 0.0f ? ceilf(ceiling_m / DECO_STOP_M) * DECO_STOP_M : 0.0f;
+  }
+
+  // Simula la subida con una copia de los tejidos, minuto a minuto en cada parada
+  void plan(float pAmb, float pSurf, const Gas& gas, DecoResult& r) const {
+    DecoEngine e = *this;
+    float depth = (pAmb - pSurf) / DECO_BAR_M;
+    if (depth < 0.0f) depth = 0.0f;
+    float total = 0.0f;
+    float stop  = stopFor(r.ceiling_m);
+    r.stop_m = stop;
+    bool first = true;
+    while (stop > 0.0f && total < 300.0f) {
+      if (depth > stop) {                      // subir hasta la parada
+        float t = (depth - stop) / DECO_ASC_MIN;
+        e.update(pSurf + (depth + stop) * 0.5f * DECO_BAR_M, t * 60.0f, gas);
+        total += t;
+      }
+      depth = stop;
+      float next = stop - DECO_STOP_M;
+      int mins = 0;
+      while (e.ceiling(pSurf) > next && total < 300.0f) {
+        e.update(pSurf + stop * DECO_BAR_M, 60.0f, gas);
+        mins++; total += 1.0f;
+      }
+      if (first) { r.stop_min = mins > 0 ? mins : 1; first = false; }
+      stop = next;
+    }
+    total += depth / DECO_ASC_MIN;
+    r.tts_min = (int)ceilf(total);
   }
 };

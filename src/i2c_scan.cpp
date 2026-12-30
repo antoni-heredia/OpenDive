@@ -52,7 +52,7 @@ void setup() {
   while (!Serial && (millis() - t0 < 3000)) { delay(10); }
 
   Serial.println("\n===============================");
-  Serial.println("   ESCANER I2C - Brujula ESP32-C3");
+  Serial.println("   ESCANER I2C - Ordenador de buceo");
   Serial.printf ("   SDA=GPIO%d  SCL=GPIO%d\n", SDA_PIN, SCL_PIN);
   Serial.println("===============================\n");
 

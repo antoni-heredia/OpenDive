@@ -8,7 +8,7 @@ static const char PAGE_HTML[] PROGMEM = R"HTMLEND(<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Brújula · Bitácora</title>
+<title>Bitácora de Buceo</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 :root{
@@ -94,7 +94,14 @@ html,body{height:100%;background:var(--bg);color:var(--txt);
   border-radius:50%;animation:spin .7s linear infinite;margin:40px auto}
 .back-btn{display:flex;align-items:center;gap:6px;background:none;border:none;
   color:var(--dim);font-size:14px;font-weight:600;cursor:pointer;padding:0;margin-bottom:14px}
-.chart-box{padding:12px 4px 4px;overflow:hidden}
+.chart-box{padding:12px 4px 4px;overflow:hidden;min-height:60px}
+.st-row{display:flex;align-items:center;gap:12px;padding:11px 14px;border-bottom:1px solid var(--pb);font-size:13px}
+.st-row:last-child{border-bottom:none}
+.st-row b{margin-left:auto;font-family:var(--mono);font-weight:700;text-align:right}
+.tag{font-size:9.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;padding:2px 7px;border-radius:20px;
+  background:#ff8a5c22;color:var(--warn);border:1px solid #ff8a5c44;margin-left:6px}
+.tag.sim{background:#c86bff22;color:#d79bff;border-color:#c86bff55}
+a.btn-ghost{display:block;text-align:center;text-decoration:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 @keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -113,6 +120,7 @@ var S = {
   tab: 0,
   sel: -1,
   dives: null,
+  st: null,
   detTab: 0,
   cal: {
     phase: 'idle',
@@ -129,8 +137,11 @@ try {
 } catch(e) {}
 
 // ── utilidades ────────────────────────────────────────────────
+function esc(t) {
+  return String(t==null?'':t).replace(/[&<>"']/g,function(c){return '&#'+c.charCodeAt(0)+';';});
+}
 function fmtDate(iso) {
-  if (!iso) return '—';
+  if (!iso) return 'Sin fecha';
   try { return new Date(iso).toLocaleDateString('es-ES',{day:'2-digit',month:'short',year:'numeric'}); }
   catch(e){ return iso; }
 }
@@ -148,17 +159,15 @@ function fmtDur(m) {
 }
 
 // ── SVG mini perfil ───────────────────────────────────────────
-function svgMini(s,w,h) {
-  if (!s||!s.length) return '';
-  var maxT=s[s.length-1].t||1, maxD=4;
-  for(var i=0;i<s.length;i++) if(s[i].depth>maxD) maxD=s[i].depth;
-  maxD*=1.08;
-  var pts=s.map(function(p){
-    return ((p.t/maxT)*w).toFixed(1)+','+(2+(p.depth/maxD)*(h-4)).toFixed(1);
+function svgMini(m,w,h) {
+  if (!m||m.length<2) return '<svg width="'+w+'" height="'+h+'"></svg>';
+  var maxD=Math.max(4,Math.max.apply(null,m))*1.08;
+  var pts=m.map(function(d,i){
+    return ((i/(m.length-1))*w).toFixed(1)+','+(2+(d/maxD)*(h-4)).toFixed(1);
   }).join(' ');
   var area='M0,2 L'+pts.split(' ').join(' L')+' L'+w+',2 Z';
   return '<svg viewBox="0 0 '+w+' '+h+'" width="'+w+'" height="'+h+
-    '" style="display:block" preserveAspectRatio="none">'+
+    '" style="display:block;max-width:100%" preserveAspectRatio="none">'+
     '<path d="'+area+'" fill="#f4a948" opacity=".16"/>'+
     '<polyline points="'+pts+'" fill="none" stroke="#f4a948" stroke-width="1.6" stroke-linejoin="round"/>'+
     '</svg>';
@@ -214,8 +223,8 @@ function svgDepth(dive) {
 
 // ── SVG rosa de brújula ───────────────────────────────────────
 function svgCompass(dive) {
-  var s=dive.samples;
-  if(!s||!s.length) return '';
+  var s=(dive.samples||[]).filter(function(p){return p.heading>=0;});
+  if(!s.length) return '<div class="empty">Sin brújula</div>';
   var sz=230,cx=sz/2,cy=sz/2,R=sz/2-22;
   var maxT=s[s.length-1].t||1;
   function toXY(h,t){
@@ -255,8 +264,8 @@ function svgCompass(dive) {
 
 // ── SVG traza de ruta ─────────────────────────────────────────
 function svgRoute(dive) {
-  var s=dive.samples;
-  if(!s||!s.length) return '';
+  var s=(dive.samples||[]).filter(function(p){return p.heading>=0;});
+  if(!s.length) return '<div class="empty">Sin brújula</div>';
   var W=320,H=220,pts=[],px=0,py=0;
   pts.push([0,0]);
   for(var i=1;i<s.length;i++){
@@ -346,30 +355,48 @@ function buildSummary() {
   if(!S.dives.length) return '<div class="scr-pad fade-up"><div class="empty">' +
     '<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#e9f1f7" stroke-width="1.5" style="opacity:.3;margin-bottom:14px">' +
     '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>'+
-    '<p style="font-size:15px;font-weight:600;margin-bottom:6px">Sin inmersiones registradas</p>'+
-    '<p style="font-size:13px">Conéctate y empieza a bucear.</p></div></div>';
-  var d=S.dives,n=d.length,totMin=0,maxDep=0,sumDep=0;
-  for(var i=0;i<n;i++){totMin+=(d[i].duration_min||0);if((d[i].maxDepth||0)>maxDep)maxDep=d[i].maxDepth||0;sumDep+=(d[i].avgDepth||0);}
+    '<p style="font-size:15px;font-weight:600">Sin inmersiones</p>'+
+    '</div>'+buildStatus()+'</div>';
+  var d=S.dives.filter(function(x){return !x.sim;}),n=d.length,totMin=0,maxDep=0,sumDep=0;
+  if(!n) return '<div class="scr-pad fade-up">'+buildStatus()+'</div>';
+  for(var i=0;i<n;i++){totMin+=d[i].durationMin;maxDep=Math.max(maxDep,d[i].maxDepth);sumDep+=d[i].avgDepth;}
   var last=d[n-1];
   return '<div class="scr-pad fade-up">'+
     '<p class="sec-title">Resumen</p>'+
     '<div class="metrics m2" style="margin-bottom:8px">'+mEl('Inmersiones',n,'total','acc')+mEl('Tiempo total',fmtDur(totMin),'','')+'</div>'+
-    '<div class="metrics m3" style="margin-bottom:14px">'+
+    '<div class="metrics m2" style="margin-bottom:14px">'+
     mEl('Prof. máx.',maxDep.toFixed(1),'m','acc')+
-    mEl('Prof. media',(sumDep/n).toFixed(1),'m','')+
-    mEl('Última',fmtDate(last.date),'','')+'</div>'+
-    '<p class="sec-title">Última inmersión</p>'+
+    mEl('Prof. media',(sumDep/n).toFixed(1),'m','')+'</div>'+
+    '<p class="sec-title">Última inmersión &middot; '+fmtDate(last.startTime)+'</p>'+
     '<div class="panel" style="margin-bottom:12px;padding:10px 12px">'+
-    '<div style="margin-bottom:8px">'+svgMini(last.samples,300,52)+'</div>'+
-    '<div class="metrics m4">'+
-    mEl('Prof.',(last.maxDepth||0).toFixed(1),'m','acc')+
-    mEl('Dur.',fmtDur(last.duration_min),'','')+
-    mEl('Temp.',(last.tempMin||0).toFixed(1),'°C','cool')+
-    mEl('Rumbo',Math.round(last.avgHeading||0)+'°','','')+'</div></div>'+
-    '<p class="sec-title">Estado del equipo</p>'+
-    '<div class="status-row"><div class="sdot sdot-ok"></div>'+
-    '<span class="status-lbl">Brújula activa · '+Math.round(last.avgHeading||0)+'° rumbo actual</span></div>'+
-    '</div>';
+    '<div style="margin-bottom:8px">'+svgMini(last.mini,420,52)+'</div>'+
+    '<div class="metrics m3" style="margin-bottom:0">'+
+    mEl('Prof.',last.maxDepth.toFixed(1),'m','acc')+
+    mEl('Dur.',fmtDur(last.durationMin),'','')+
+    mEl('Temp.',last.tempMin.toFixed(1),'°C','cool')+'</div></div>'+
+    buildStatus()+'</div>';
+}
+
+// ── estado del equipo ─────────────────────────────────────────
+function stRow(ok,lbl,val) {
+  return '<div class="st-row"><div class="sdot '+(ok?'sdot-ok':'sdot-warn')+'"></div>'+lbl+'<b>'+val+'</b></div>';
+}
+function buildStatus() {
+  var t=S.st;
+  if(!t) return '';
+  var h=stRow(t.sensor,'Sensor de presión',t.sim?'No está: simulación':t.sensor?Math.round(t.surface*1000)+' mbar':'No responde')+
+    stRow(t.heading>=0,'Brújula',t.heading>=0?Math.round(t.heading)+'°':'No está')+
+    stRow(t.sd,'Tarjeta',t.sd?'Lista':'No está');
+  if(t.battery>=0) h+=stRow(t.battery>15,'Batería',t.battery+' %');
+  if(t.leak) h+=stRow(false,'Agua dentro','Sécalo');
+  h+=stRow(t.clock,'Hora',t.clock?'En hora':'Sin hora');
+  if(!t.sim) h+=stRow(!t.gapUnknown,'Nitrógeno',t.gapUnknown?'Sin descontar superficie':t.residual?'Queda de antes':'Limpio');
+  return '<p class="sec-title">Equipo</p><div class="panel" style="margin-bottom:12px">'+h+'</div>'+
+    (t.gapUnknown?'<button class="btn-ghost" data-action="clearN2">No buceo desde hace más de 48 h</button>':'');
+}
+
+function tags(dv) {
+  return (dv.sim?'<span class="tag sim">Simulada</span>':'')+(dv.hasDeco?'<span class="tag">Deco</span>':'');
 }
 
 // ── pantalla lista ────────────────────────────────────────────
@@ -380,13 +407,13 @@ function buildList() {
     '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>'+
     '<p style="font-size:15px;font-weight:600;margin-bottom:6px">Sin bitácora</p>'+
     '<p style="font-size:13px">Las inmersiones aparecerán aquí.</p></div></div>';
-  var d=S.dives,cards='';
+  var d=S.dives,cards='',dated=d.filter(function(x){return !x.sim&&x.startTime;}).length;
   for(var i=d.length-1;i>=0;i--){
     var dv=d[i];
     cards+='<div class="dive-card" data-action="sel" data-id="'+i+'">'+
-      '<div style="flex-shrink:0">'+svgMini(dv.samples,80,32)+'</div>'+
+      '<div style="flex-shrink:0">'+svgMini(dv.mini,80,32)+'</div>'+
       '<div style="min-width:0;flex:1">'+
-      '<div class="card-date">'+(dv.location||'Sin ubicaci\xF3n')+' &middot; '+fmtDate(dv.startTime||dv.date)+'</div>'+
+      '<div class="card-date">'+fmtDate(dv.startTime)+(dv.location?' &middot; '+esc(dv.location):'')+tags(dv)+'</div>'+
       '<div class="card-depth">'+((dv.maxDepth||0).toFixed(1))+' m</div>'+
       '<div class="card-dur">'+fmtDur(dv.durationMin)+' · '+((dv.tempMin||0).toFixed(1))+'°C</div>'+
       '</div>'+
@@ -394,8 +421,9 @@ function buildList() {
       '<path d="M9 18l6-6-6-6"/></svg></div>';
   }
   return '<div class="scr-pad fade-up" style="padding-left:0;padding-right:0">'+
-    '<div style="padding:0 14px 10px"><p class="sec-title">'+d.length+' inmersión'+(d.length!==1?'es':'')+'</p></div>'+
-    '<div class="panel" style="margin:0 14px 24px">'+cards+'</div></div>';
+    '<div style="padding:0 14px 10px"><p class="sec-title">'+d.length+(d.length===1?' inmersión':' inmersiones')+'</p></div>'+
+    '<div class="panel" style="margin:0 14px 14px">'+cards+'</div>'+
+    (dated?'<div style="margin:0 14px 24px"><a class="btn-ghost" href="/api/uddf">Exportar '+(dated===d.length?'todas':dated+' con fecha')+' (UDDF)</a></div>':'')+'</div>';
 }
 
 // ── pantalla detalle ──────────────────────────────────────────
@@ -407,16 +435,16 @@ function buildDetail() {
     return '<button class="det-tab'+(S.detTab===i?' active':'')+'" data-action="dtab" data-id="'+i+'">'+t+'</button>';
   }).join('');
   var chart='';
-  if(S.detTab===0) chart='<div class="chart-box">'+svgDepth(dv)+'</div>';
+  if(!dv.samples) chart='<div class="chart-box"><div class="spinner"></div></div>';
+  else if(S.detTab===0) chart='<div class="chart-box">'+svgDepth(dv)+'</div>';
   else if(S.detTab===1) chart='<div class="chart-box" style="display:flex;justify-content:center">'+svgCompass(dv)+'</div>';
   else chart='<div class="chart-box">'+svgRoute(dv)+'</div>';
-  var locVal=(dv.location||'').replace(/"/g,'&quot;');
-  var tsVal=(dv.startTime&&dv.startTime!=='----'?dv.startTime:'').replace(/"/g,'&quot;');
+  var locVal=esc(dv.location),tsVal=esc(dv.startTime);
   var editPanel=
     '<div class="panel" style="padding:14px 16px;margin-bottom:12px">'+
     '<p class="sec-title" style="margin-bottom:10px">Editar inmersión</p>'+
-    '<label style="font-size:11px;color:var(--dim);display:block;margin-bottom:4px;font-weight:600;letter-spacing:.6px;text-transform:uppercase">Localización</label>'+
-    '<input id="ed-loc" type="text" placeholder="p.ej. Alcalá la Real" value="'+locVal+'"'+
+    '<label style="font-size:11px;color:var(--dim);display:block;margin-bottom:4px;font-weight:600;letter-spacing:.6px;text-transform:uppercase">Lugar</label>'+
+    '<input id="ed-loc" type="text" placeholder="La Herradura" value="'+locVal+'"'+
     ' style="width:100%;background:var(--pb);border:1px solid var(--grid);border-radius:8px;'+
     'padding:10px 12px;color:var(--txt);font-size:14px;margin-bottom:10px;-webkit-appearance:none"/>'+
     '<label style="font-size:11px;color:var(--dim);display:block;margin-bottom:4px;font-weight:600;letter-spacing:.6px;text-transform:uppercase">Hora de inicio</label>'+
@@ -429,21 +457,21 @@ function buildDetail() {
     '<button class="back-btn" data-action="back">'+
     '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">'+
     '<path d="M15 18l-6-6 6-6"/></svg>Bitácora</button>'+
-    '<p class="sec-title">'+(dv.location||'Sin ubicaci\xF3n')+' &middot; '+fmtDate(dv.startTime||dv.date)+'</p>'+
+    '<p class="sec-title">'+fmtDT(dv.startTime)+(dv.location?' &middot; '+esc(dv.location):'')+tags(dv)+'</p>'+
     '<div class="metrics m4" style="margin-bottom:8px">'+
     mEl('Prof. máx.',(dv.maxDepth||0).toFixed(1),'m','acc')+
     mEl('Duración',fmtDur(dv.durationMin),'','')+
     mEl('Temp. mín.',(dv.tempMin||0).toFixed(1),'°C','cool')+
-    mEl('Rumbo med.',Math.round(dv.avgHeading||0)+'°','','')+'</div>'+
+    mEl('Prof. media',(dv.avgDepth||0).toFixed(1),'m','')+'</div>'+
     '<div class="metrics m3" style="margin-bottom:14px">'+
-    mEl('Prof. media',(dv.avgDepth||0).toFixed(1),'m','')+
-    mEl('Prof. mín.',(dv.minDepth||0).toFixed(1),'m','')+
-    mEl('Temp. máx.',(dv.tempMax||0).toFixed(1),'°C','')+'</div>'+
+    mEl('Subida máx.',Math.round(dv.maxAscent||0),'m/min',dv.maxAscent>12?'acc':'')+
+    mEl('Parada seg.',dv.safetyStop===null?'—':dv.safetyStop?'Hecha':'No',dv.safetyStop===null?'':'3 min','')+
+    mEl('Rumbo med.',dv.avgHeading>=0?Math.round(dv.avgHeading)+'°':'—','','')+'</div>'+
     editPanel+
     '<p class="sec-title">Gráficos</p>'+
-    '<div class="panel" style="margin-bottom:24px">'+
+    '<div class="panel" style="margin-bottom:12px">'+
     '<div style="padding:10px 10px 0"><div class="det-tabs">'+tbBtns+'</div></div>'+
-    chart+'</div></div>';
+    chart+'</div>'+(dv.startTime?'<a class="btn-ghost" style="margin-bottom:24px" href="/api/uddf?id='+dv.id+'">Exportar (UDDF)</a>':'')+'</div>';
 }
 
 // ── pantalla calibración ──────────────────────────────────────
@@ -534,7 +562,7 @@ function buildHeader() {
   else if(!S.cal.saved) badge='<span class="hdr-badge warn">Sin cal.</span>';
   return '<div class="hdr"><div>'+
     '<div class="hdr-title">'+title+'</div>'+
-    '<div class="hdr-sub">Brújula · 192.168.4.1</div>'+
+    '<div class="hdr-sub">192.168.4.1</div>'+
     '</div>'+badge+'</div>';
 }
 
@@ -624,8 +652,7 @@ function saveMeta(idx) {
   var locEl=document.getElementById('ed-loc');
   var timEl=document.getElementById('ed-time');
   if(!locEl||!timEl) return;
-  var sessId=parseInt(dv.id.replace('d-',''),10);
-  var params='sess='+sessId+'&location='+encodeURIComponent(locEl.value)+'&starttime='+encodeURIComponent(timEl.value);
+  var params='id='+dv.id+'&location='+encodeURIComponent(locEl.value)+'&starttime='+encodeURIComponent(timEl.value);
   var btn=document.querySelector('[data-action="saveMeta"]');
   if(btn){btn.textContent='Guardando…';btn.disabled=true;}
   fetch('/api/meta?'+params,{method:'POST'})
@@ -633,9 +660,8 @@ function saveMeta(idx) {
     .then(function(d){
       if(d.ok){
         dv.location=locEl.value;
-        dv.startTime=timEl.value||'----';
-        dv.date=dv.startTime;
-        if(btn){btn.textContent='✓ Guardado';setTimeout(function(){btn.textContent='Guardar';btn.disabled=false;},2000);}
+        dv.startTime=timEl.value;
+        render();
       } else {
         if(btn){btn.textContent='Error';btn.disabled=false;}
       }
@@ -645,9 +671,30 @@ function saveMeta(idx) {
 
 // ── carga de datos ────────────────────────────────────────────
 function loadDives() {
-  fetch('/api/dives').then(function(r){return r.json();}).then(function(data){
-    S.dives=data.dives||[];render();
+  return fetch('/api/dives').then(function(r){return r.json();}).then(function(data){
+    S.dives=(data.dives||[]).sort(function(a,b){return a.id-b.id;});render();
   }).catch(function(){S.dives=[];render();});
+}
+function loadSamples(i) {
+  var dv=S.dives[i];
+  if(!dv||dv.samples) return;
+  fetch('/api/dive?id='+dv.id).then(function(r){return r.json();}).then(function(d){
+    dv.samples=d.samples||[];if(S.sel===i)render();
+  }).catch(function(){dv.samples=[];if(S.sel===i)render();});
+}
+function loadStatus() {
+  return fetch('/status').then(function(r){return r.json();}).then(function(t){
+    S.st=t;if(S.tab===0)render();
+  }).catch(function(){});
+}
+// El aparato no tiene reloj: la hora se la da el móvil cada vez que se abre esta página
+function sendClock() {
+  var n=new Date();
+  return fetch('/api/hora?utc='+Math.floor(n/1000)+'&tz='+(-n.getTimezoneOffset()),{method:'POST'}).catch(function(){});
+}
+function clearN2(btn) {
+  if(!btn.dataset.sure){btn.dataset.sure=1;btn.textContent='¿Seguro? Toca otra vez';return;}
+  fetch('/api/nitrogeno',{method:'POST'}).then(function(){setTimeout(loadStatus,400);});
 }
 
 // ── delegación de eventos ─────────────────────────────────────
@@ -655,8 +702,9 @@ document.addEventListener('click',function(e){
   var el=e.target.closest('[data-action]');
   if(!el)return;
   var a=el.dataset.action,id=parseInt(el.dataset.id||'0');
-  if(a==='tab'){S.tab=id;S.sel=-1;render();}
-  else if(a==='sel'){S.sel=id;render();}
+  if(a==='tab'){S.tab=id;S.sel=-1;render();if(id===0)loadStatus();}
+  else if(a==='sel'){S.sel=id;S.detTab=0;render();loadSamples(id);}
+  else if(a==='clearN2'){clearN2(el);}
   else if(a==='back'){S.sel=-1;render();}
   else if(a==='dtab'){S.detTab=id;render();}
   else if(a==='saveMeta'){saveMeta(id);}
@@ -667,7 +715,7 @@ document.addEventListener('click',function(e){
 
 // ── arranque ──────────────────────────────────────────────────
 render();
-loadDives();
+sendClock().then(function(){loadStatus();loadDives();});
 </script>
 </body>
 </html>
