@@ -1,27 +1,10 @@
-# Documentación - Brújula Compensada
+# Documentación
 
-## Board
+Lo actual está en el [README](../README.md) y en [CLAUDE.md](../CLAUDE.md), incluidos los pines.
 
-![Seeed Studio XIAO ESP32-C3 Pinout](xiao-esp32c3-pinout.jpeg)
+De versiones anteriores del programa (junio de 2026):
 
-## Contenido
-
-- **xiao-esp32c3-pinout.jpeg** — Diagrama de pines del Seeed Studio XIAO ESP32-C3
-- **Brujula-pin-diagram.html** — Diagrama interactivo de conexiones de pines del ESP32-C3
-
-## Descripción del Proyecto
-
-Brújula digital compensada por inclinación basada en ESP32-C3:
-- **Sensor magnético:** HMC5883 (magnetómetro)
-- **Sensor inercial:** LSM303 (acelerómetro para compensación de tilt)
-- **Pantalla:** TFT ST7735 (128×160 px)
-- **Visualización:** Rosa de los vientos estilo videojuego con corrección por inclinación
-
-## Referencias Rápidas
-
-Ver [CLAUDE.md](../CLAUDE.md) para:
-- Mapa de pines detallado
-- Algoritmo de compensación de tilt
-- Flujo de datos en tiempo real
-- Comandos de PlatformIO
-
+- **documentacion.html** — documentación completa, con el ESP32-C3
+- **pin-diagram.html** — conexiones de las placas DevKitC (C3 y S3)
+- **Brujula-pin-diagram.html** — conexiones de la DevKitC S3
+- **xiao-esp32c3-pinout.jpeg** — pines del XIAO ESP32-C3
